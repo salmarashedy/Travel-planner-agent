@@ -14,6 +14,7 @@ FieldName = Literal[
     "start_date",
     "num_days",
     "budget_amount",
+    "accommodation_budget_amount",
     "budget_currency",
     "budget_scope",
     "party_size",
@@ -34,7 +35,6 @@ CURRENCY_WORDS: dict[str, str] = {
     "egyptian pounds": "EGP",
     "british pound": "GBP",
     "british pounds": "GBP",
-    "pound sterling": "GBP",
     "sterling": "GBP",
 }
 
@@ -59,6 +59,7 @@ class TripSpec(BaseModel):
     start_date: date | None = None
     num_days: int | None = Field(default=None, ge=1, le=60)
     budget_amount: float | None = Field(default=None, gt=0)
+    accommodation_budget_amount: float | None = Field(default=None, gt=0)
     budget_currency: Currency | None = None
     budget_scope: BudgetScope = "total"
     party_size: int | None = Field(default=None, ge=1, le=20)
@@ -105,6 +106,7 @@ class Updates(BaseModel):
     end_date: str | None = None
     num_days: int | None = None
     budget_amount: float | None = None
+    accommodation_budget_amount: float | None = Field(default=None, gt=0)
     budget_currency: str | None = None
     budget_scope: BudgetScope | None = None
     party_size: int | None = None

@@ -124,6 +124,10 @@ def is_grounded(field: str, value, msg: Message, region_kept: bool = False) -> b
         )
     if field == "budget_amount":
         return msg.mentions_amount(value)
+    if field == "accommodation_budget_amount":
+        return msg.mentions_amount(value) and msg.has(
+            "hotel", "hotels", "accommodation", "lodging"
+        )
     if field == "budget_currency":
         code = str(value).strip().upper()
         return code.lower() in msg.words or any(
@@ -134,7 +138,10 @@ def is_grounded(field: str, value, msg: Message, region_kept: bool = False) -> b
     if field == "hotel_stars":
         return msg.contains("star") and msg.mentions_number(value)
     if field == "min_review_score":
-        return msg.contains(*REVIEW_WORDS) and msg.mentions_number(value)
+        scores = re.findall(r"(?<![\w.-])-?\d+(?:\.\d+)?(?!\w|\.\d)", msg.text)
+        return msg.contains(*REVIEW_WORDS) and any(
+            float(score) == value for score in scores
+        )
     return True
 
 

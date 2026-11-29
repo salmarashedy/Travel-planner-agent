@@ -1,3 +1,4 @@
+from decimal import Decimal
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -12,8 +13,16 @@ class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=1000)
     user_id: str | None = None
 
+class HotelRecommendation(BaseModel):
+    hotel_id: str
+    name: str
+    stars: int | None
+    guest_score: Decimal | None
+    stay_total: Decimal
+    currency: str
 
 class ChatResponse(BaseModel):
     reply: str
     trip_spec: TripSpec | None
     status: Literal["collecting", "confirmed", "error"]
+    hotels: list[HotelRecommendation] = Field(default_factory=list)

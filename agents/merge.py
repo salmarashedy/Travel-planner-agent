@@ -22,6 +22,7 @@ MAX_DAYS_AHEAD = 365
 REASONS = {
     "num_days": "Trips can be from 1 to 60 days.",
     "budget_amount": "The budget needs to be more than 0.",
+    "accommodation_budget_amount": "The accommodation budget needs to be more than 0.",
     "budget_currency": "I can work with EUR, USD, EGP or GBP.",
     "party_size": "The group can be from 1 to 20 people.",
     "hotel_stars": "Hotel stars go from 1 to 5.",

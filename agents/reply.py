@@ -108,6 +108,10 @@ def summary(spec: TripSpec) -> str:
     if spec.budget_amount:
         scope = "per person" if spec.budget_scope == "per_person" else "in total"
         parts.append(f"{show_number(spec.budget_amount)} {spec.budget_currency or ''} {scope}".replace("  ", " "))
+    if spec.accommodation_budget_amount is not None:
+        hotel_budget = show_number(spec.accommodation_budget_amount)
+        currency = spec.budget_currency or ""
+        parts.append(f"{hotel_budget} {currency} for accommodation".strip())   
     if spec.party_size:
         parts.append(f"{spec.party_size} traveller{'s' if spec.party_size != 1 else ''}")
     if spec.hotel_stars:

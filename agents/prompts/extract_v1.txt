@@ -37,3 +37,9 @@ The example messages before the real one only show the format. Never copy values
 
 Answer with JSON that matches this schema:
 $schema
+
+Use budget_amount for the whole trip budget.
+Use accommodation_budget_amount for the amount the traveler can spend on lodging for the full stay.
+If the traveler only states a hotel budget, leave budget_amount unchanged by omitting it from updates.
+If the traveler says "1500 USD for the trip, including 450 USD for the hotel",
+set budget_amount to 1500, accommodation_budget_amount to 450, and budget_currency to USD.
