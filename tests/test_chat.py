@@ -2,7 +2,7 @@ import asyncio
 
 import pytest
 
-from agents.reply import CONFIRMED, FALLBACK, QUESTIONS
+from agents.reply import FALLBACK, QUESTIONS
 from core.exceptions import LLMClientError
 from schemas.chat import ChatRequest
 from services.chat_service import ERROR_REPLY
@@ -49,14 +49,16 @@ def test_the_four_turn_example_through_the_api(client):
 
     send(client, "actually make it 2000")
     body = send(client, "yes")
-    assert body["reply"] == CONFIRMED
+    assert body["reply"] == "Trip confirmed. How much can you spend on accommodation?"
     assert body["status"] == "confirmed"
+    assert body["hotels"] == []
     assert body["trip_spec"] == {
         "country": "Italy",
         "region": None,
         "start_date": "2027-06-10",
         "num_days": 7,
         "budget_amount": 2000.0,
+        "accommodation_budget_amount": None,
         "budget_currency": "EUR",
         "budget_scope": "total",
         "party_size": 2,
@@ -84,7 +86,12 @@ def test_model_down_gives_a_friendly_reply(client, fake_llm):
 def test_unexpected_crash_is_not_a_500(client, fake_llm):
     fake_llm.answers["boom"] = RuntimeError("something broke")
     body = send(client, "boom")
-    assert body == {"reply": ERROR_REPLY, "trip_spec": None, "status": "error"}
+    assert body == {
+        "reply": ERROR_REPLY,
+        "trip_spec": None,
+        "status": "error",
+        "hotels": [],
+    }
 
 
 def test_chat_works_again_after_a_crash(client, fake_llm):
@@ -95,8 +102,14 @@ def test_chat_works_again_after_a_crash(client, fake_llm):
 
 async def test_messages_sent_at_once_to_one_session_are_both_kept(chat_service, fake_llm):
     fake_llm.delay = 0.05
-    first = ChatRequest(session_id="session_race", message="7 days in Italy, 1500 euros, 4 stars")
-    second = ChatRequest(session_id="session_race", message="June 10, 2 people")
+    first = ChatRequest(
+        session_id="session_race",
+        message="7 days in Italy, 1500 euros, 4 stars",
+    )
+    second = ChatRequest(
+        session_id="session_race",
+        message="June 10, 2 people",
+    )
 
     await asyncio.gather(chat_service.handle(first), chat_service.handle(second))
 
