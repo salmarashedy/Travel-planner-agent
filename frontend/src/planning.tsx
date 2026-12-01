@@ -1,4 +1,4 @@
-import { useEffect, useRef, type FormEvent, type Ref } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type Ref } from 'react'
 import type { ChatResponse, TripSpec } from './api'
 import { dateRange, destination, Heading, Icon, money, plural, TripBanner } from './design'
 
@@ -26,10 +26,17 @@ export function Summary({ trip, status, canReview }: { trip: TripSpec | null; st
     ['Hotel class', trip?.hotel_stars ? plural(trip.hotel_stars, 'star') : ''],
     ['Minimum guest score', trip?.min_review_score == null ? '' : trip.min_review_score + ' / 10'],
   ].filter(([, value]) => value)
+  const ready = pendingFields.length - missing.length
+  const phase = status === 'confirmed' ? ['Confirmed', 'confirmed'] : canReview ? ['Ready to confirm', 'review'] : ['Collecting details', 'collecting']
   return <aside className="card summary" id="trip-summary" tabIndex={-1} aria-label="Persistent trip summary">
     <TripBanner trip={trip} label={status === 'confirmed' ? 'Confirmed journey' : status === 'error' ? 'Turn failed' : 'Draft journey'} />
     <div className="card-body">
-      <div className="row"><h2>Trip specifications</h2><span className="chip">{pendingFields.length - missing.length} of {pendingFields.length} ready</span></div>
+      <div className="row"><h2>Trip specifications</h2><span className={'status-pill ' + phase[1]}>{phase[0]}</span></div>
+      <div className="progress">
+        <div className="row muted"><span>Essentials</span><span>{ready} of {pendingFields.length} ready</span></div>
+        <div className="progress-track" role="progressbar" aria-label="Essential trip details" aria-valuemin={0}
+          aria-valuemax={pendingFields.length} aria-valuenow={ready}><span style={{ width: ready / pendingFields.length * 100 + '%' }} /></div>
+      </div>
       {collected.length > 0 && <dl className="summary-lines">
         {collected.map(([label, value]) => <div key={label}><dt><Icon name="check_circle" />{label}</dt><dd>{value}</dd></div>)}
       </dl>}
@@ -86,11 +93,43 @@ function DetailsForm({ trip, pending, onSend }: { trip: TripSpec; pending: boole
   </details>
 }
 
-export function Planner({ trip, status, turns, canReview, draft, pending, error, lodging, composer, destinationContext, onDraft, onSend }: {
-  trip: TripSpec | null; status: Status; turns: Turn[]; canReview: boolean; draft: string; pending: boolean;
+function upcomingDate(monthsAhead: number) {
+  const date = new Date()
+  date.setDate(10)
+  date.setMonth(date.getMonth() + monthsAhead)
+  return new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }).format(date)
+}
+
+// Starter prompts only fill the composer; nothing is sent until the traveler chooses to.
+function starters() {
+  return [
+    ['flight_takeoff', 'A city break', 'I’d like a 5-day trip to Kyoto, Japan starting ' + upcomingDate(5) + ' for 2 people. Our budget is 3,000 euros in total and we love food and history.'],
+    ['villa', 'Find a New York hotel', 'Plan 3 days in New York, United States from ' + upcomingDate(6) + ' for 2 adults. Total budget 4,000 US dollars, with 2,000 US dollars for accommodation.'],
+    ['forest', 'Somewhere outdoors', 'We are 4 friends hoping to spend a week hiking in Switzerland, starting ' + upcomingDate(7) + ', with 6,000 GBP in total.'],
+  ] as const
+}
+
+function Thinking() {
+  const [slow, setSlow] = useState(false)
+  useEffect(() => {
+    const timer = setTimeout(() => setSlow(true), 12_000)
+    return () => clearTimeout(timer)
+  }, [])
+  return <div className="message concierge">
+    <span className="avatar" aria-hidden="true"><Icon name="auto_awesome" /></span>
+    <div className="bubble thinking">
+      <span className="dots" aria-hidden="true"><i /><i /><i /></span>
+      <span role="status">{slow ? 'Still thinking — the local model can take up to a minute.' : 'Your concierge is thinking…'}</span>
+    </div>
+  </div>
+}
+
+export function Planner({ trip, status, turns, canReview, draft, pending, pendingMessage, error, lodging, composer, destinationContext,
+  hotelCount, online, onRetryConnection, onDraft, onSend }: {
+  trip: TripSpec | null; status: Status; turns: Turn[]; canReview: boolean; draft: string; pending: boolean; pendingMessage: string;
   error: string; lodging: boolean; composer: Ref<HTMLTextAreaElement>; onDraft: (value: string) => void;
-  destinationContext: { name: string; note: string } | null;
-  onSend: (message: string) => Promise<boolean>
+  destinationContext: { name: string; note: string } | null; hotelCount: number; online: boolean | null;
+  onRetryConnection: () => void; onSend: (message: string) => Promise<boolean>
 }) {
   const transcript = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -102,6 +141,15 @@ export function Planner({ trip, status, turns, canReview, draft, pending, error,
     void onSend(draft)
   }
 
+  function sendOnEnter(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+      event.preventDefault()
+      if (!pending && draft.trim()) event.currentTarget.form?.requestSubmit()
+    }
+  }
+
+  const lastTurn = turns.at(-1)
+  const settled = !pending && !!lastTurn && !lastTurn.failed
   return <div className="planning-grid">
     <section className="stack">
       <Heading eyebrow={trip ? 'Refining your journey' : 'Concierge planning'} title={trip ? 'Shape your journey' : 'Let’s plan somewhere wonderful.'}>
@@ -112,29 +160,71 @@ export function Planner({ trip, status, turns, canReview, draft, pending, error,
         summary?.scrollIntoView()
         summary?.focus({ preventScroll: true })
       }}>Jump to trip summary</button>
-      {turns.length > 0 && <div className="transcript" role="log" aria-label="Planning conversation" ref={transcript} tabIndex={0}>
-        {turns.map((turn, index) => <div className="turn" key={index}>
-          <article className="card card-body traveler-note"><strong>You</strong><p>{turn.message}</p></article>
-          <article className="card card-body concierge-note"><strong><Icon name="auto_awesome" />Travel Planner Concierge</strong><p>{turn.reply}</p></article>
-        </div>)}
-      </div>}
+      <div className="card chat">
+        <div className="transcript" role="log" aria-label="Planning conversation" ref={transcript} tabIndex={0}>
+          {turns.length === 0 && !pending && <div className="chat-welcome">
+            <span className="avatar large" aria-hidden="true"><Icon name="auto_awesome" /></span>
+            <h2>Hello, I’m your travel concierge.</h2>
+            <p className="muted">Tell me where you’d like to go, when, for how long, how many of you are travelling, and your budget. I’ll ask for anything that’s missing.</p>
+            <ul className="starters" aria-label="Example requests">
+              {starters().map(([icon, title, text]) => <li key={title}>
+                <button type="button" className="starter" onClick={() => onDraft(text)}>
+                  <Icon name={icon} /><span><strong>{title}</strong><span className="muted">{text}</span></span>
+                </button>
+              </li>)}
+            </ul>
+          </div>}
+          {turns.map((turn, index) => <div className="turn" key={index}>
+            <div className="message traveler">
+              <div className="bubble"><span className="sr-only">You: </span>{turn.message}</div>
+            </div>
+            <div className={'message concierge' + (turn.failed ? ' failed' : '')}>
+              <span className="avatar" aria-hidden="true"><Icon name={turn.failed ? 'error' : 'auto_awesome'} /></span>
+              <div className="bubble"><span className="sr-only">Concierge: </span>{turn.reply}</div>
+            </div>
+          </div>)}
+          {pending && <div className="turn">
+            {pendingMessage && <div className="message traveler"><div className="bubble sending">{pendingMessage}</div></div>}
+            <Thinking />
+          </div>}
+          {settled && status === 'confirmed' && hotelCount > 0 && <a className="chat-callout" href="#hotels">
+            <Icon name="villa" /><span><strong>{hotelCount === 1 ? '1 stay' : hotelCount + ' stays'} matched your trip</strong>
+            <span className="muted">Compare live offers and choose one for your budget.</span></span><Icon name="arrow_forward" />
+          </a>}
+          {settled && canReview && <a className="chat-callout" href="#confirmation">
+            <Icon name="fact_check" /><span><strong>Your trip details are ready</strong>
+            <span className="muted">Review the summary and confirm, or simply reply “yes”.</span></span><Icon name="arrow_forward" />
+          </a>}
+        </div>
+        <form onSubmit={submit} className="composer">
+          {online === false && <div className="banner" role="alert">
+            <Icon name="cloud_off" /><p>The travel planner service isn’t reachable. Make sure the FastAPI backend is running.</p>
+            <button type="button" className="text-link" onClick={onRetryConnection}>Check again</button>
+          </div>}
+          {destinationContext && <div className="row guide-context">
+            <p><strong>Destination inspiration</strong> · {destinationContext.name}</p>
+            {draft && !draft.includes(destinationContext.name) && <button className="text-link" type="button" disabled={pending}
+              onClick={() => onDraft(destinationContext.note)}>Replace draft with destination note</button>}
+          </div>}
+          <label htmlFor="trip-message" className={turns.length && !lodging ? 'sr-only' : undefined}>
+            {lodging ? 'Accommodation preferences' : turns.length ? 'Continue planning' : 'Describe your ideal trip'}
+          </label>
+          {error && <p className="error" role="alert"><Icon name="error" />{error}</p>}
+          <div className="composer-field">
+            <textarea id="trip-message" ref={composer} rows={2} required maxLength={1000} readOnly={pending}
+              value={draft} onChange={event => onDraft(event.target.value)} onKeyDown={sendOnEnter} aria-describedby="message-hint message-length"
+              placeholder={lodging ? 'Include your full-stay budget, star rating, or minimum guest score.' : turns.length ? 'Reply to your concierge…' : 'Where would you like to go?'} />
+            <button className="button primary send" disabled={pending || !draft.trim()} aria-label={pending ? 'Sending' : 'Send message'}>
+              <Icon name={pending ? 'hourglass_top' : 'send'} />
+            </button>
+          </div>
+          <div className="row composer-meta">
+            <p id="message-hint" className="muted">{lodging ? 'Use an explicit currency and mention accommodation when giving your lodging budget.' : 'Enter to send · Shift + Enter for a new line'}</p>
+            <span id="message-length" className={'muted' + (draft.length > 900 ? ' warn' : '')}>{draft.length} / 1,000</span>
+          </div>
+        </form>
+      </div>
       {trip && <DetailsForm trip={trip} pending={pending} onSend={onSend} />}
-      <form onSubmit={submit} className="card card-body composer">
-        {destinationContext && <div className="row guide-context">
-          <p><strong>Destination inspiration</strong> · {destinationContext.name}</p>
-          {draft && !draft.includes(destinationContext.name) && <button className="text-link" type="button" disabled={pending}
-            onClick={() => onDraft(destinationContext.note)}>Replace draft with destination note</button>}
-        </div>}
-        <label htmlFor="trip-message">{lodging ? 'Accommodation preferences' : turns.length ? 'Continue planning' : 'Describe your ideal trip'}</label>
-        <textarea id="trip-message" ref={composer} rows={3} required maxLength={1000} readOnly={pending}
-          value={draft} onChange={event => onDraft(event.target.value)} aria-describedby="message-hint message-length"
-          placeholder={lodging ? 'Include your full-stay budget, star rating, or minimum guest score.' : 'Where would you like to go?'} />
-        <p id="message-hint" className="muted">{lodging ? 'Use an explicit currency and mention accommodation when giving your lodging budget.' : 'Mention dates, budget, travelers, or what you enjoy doing.'}</p>
-        {pending && <p role="status">Working on your request…</p>}
-        {error && <p className="error" role="alert">{error}</p>}
-        <div className="row"><span id="message-length" className="muted">{draft.length} / 1,000</span>
-          <button className="button primary" disabled={pending || !draft.trim()}>{pending ? 'Sending…' : 'Send note'}</button></div>
-      </form>
     </section>
     <Summary trip={trip} status={status} canReview={canReview} />
   </div>

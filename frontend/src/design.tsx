@@ -17,14 +17,16 @@ const navigation = [
   ['itinerary', 'Itinerary'], ['budget', 'Budget'],
 ] as const
 
-export function Header({ page, hasTrip, pending, onReset }: {
-  page: Page; hasTrip: boolean; pending: boolean; onReset: () => void
+export function Header({ page, hasTrip, hotelCount, pending, onReset }: {
+  page: Page; hasTrip: boolean; hotelCount: number; pending: boolean; onReset: () => void
 }) {
   const current = page === 'confirmation' ? 'planner' : page === 'compare' ? 'hotels' : page
   return <header className="workspace-header"><div className="frame workspace-nav">
     <Brand />
     <nav aria-label="Trip navigation">
-      {navigation.map(([key, label]) => <a key={key} href={'#' + key} aria-current={key === current ? 'page' : undefined}>{label}</a>)}
+      {navigation.map(([key, label]) => <a key={key} href={'#' + key} aria-current={key === current ? 'page' : undefined}>
+        {label}{key === 'hotels' && hotelCount > 0 && <span className="nav-count">{hotelCount}<span className="sr-only"> stays found</span></span>}
+      </a>)}
     </nav>
     {hasTrip && <button className="button outline reset" type="button" disabled={pending} onClick={onReset}>New trip</button>}
   </div></header>
@@ -89,7 +91,11 @@ export function Heading({ eyebrow, title, children, action }: {
 }
 
 export function destination(trip: TripSpec | null) {
-  return [trip?.region, trip?.country].filter(Boolean).join(', ')
+  const region = trip?.region?.trim()
+  const country = trip?.country?.trim()
+  // The agent sometimes stores the country as the region too; show it once.
+  if (region && country && region.toLowerCase() === country.toLowerCase()) return country
+  return [region, country].filter(Boolean).join(', ')
 }
 
 export function tripPhoto(trip: TripSpec | null) {

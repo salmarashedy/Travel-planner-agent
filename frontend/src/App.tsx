@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { sendChat, type Hotel, type TripSpec } from './api'
+import { checkHealth, sendChat, type Hotel, type TripSpec } from './api'
 import { Empty, Header, Heading, Landing } from './design'
 import { DestinationDetails } from './DestinationDetails'
 import { destinations, destinationLink, type DestinationGuide } from './destinations'
@@ -52,6 +52,8 @@ export function App() {
   const [draft, setDraft] = useState('')
   const [planningDestination, setPlanningDestination] = useState<DestinationGuide | null>(null)
   const [pending, setPending] = useState(false)
+  const [pendingMessage, setPendingMessage] = useState('')
+  const [online, setOnline] = useState<boolean | null>(null)
   const [error, setError] = useState('')
   const [lodging, setLodging] = useState(false)
   const composer = useRef<HTMLTextAreaElement>(null)
@@ -83,6 +85,19 @@ export function App() {
     if (page === 'planner' && lodging) composer.current?.focus()
   }, [page, lodging])
 
+  const inWorkspace = !!workspacePage
+  useEffect(() => {
+    if (!inWorkspace) return
+    let active = true
+    void checkHealth().then(result => { if (active) setOnline(result) })
+    return () => { active = false }
+  }, [inWorkspace])
+
+  function retryConnection() {
+    setOnline(null)
+    void checkHealth().then(setOnline)
+  }
+
   useEffect(() => {
     try {
       sessionStorage.setItem(sessionKey, JSON.stringify(session))
@@ -97,9 +112,11 @@ export function App() {
 
     activeRequest.current = true
     setPending(true)
+    setPendingMessage(message)
     setError('')
     try {
       const result = await sendChat(session.id, message)
+      setOnline(true)
       if (result.status === 'error') {
         setSession(current => ({
           ...current,
@@ -132,13 +149,13 @@ export function App() {
       setLodging(false)
       return true
     } catch (failure) {
-      setError(failure instanceof TypeError
-        ? 'Could not reach the travel planner. Check your connection and try again.'
-        : failure instanceof Error ? failure.message : 'Could not send your note. Please try again.')
+      setError(failure instanceof Error ? failure.message : 'Could not send your note. Please try again.')
+      void checkHealth().then(setOnline)
       return false
     } finally {
       activeRequest.current = false
       setPending(false)
+      setPendingMessage('')
     }
   }
 
@@ -197,10 +214,11 @@ export function App() {
     {page === 'home' && <Landing />}
     {destinationGuide && <DestinationDetails guide={destinationGuide} onPlan={planDestination} />}
     {workspacePage && <>
-      <Header page={workspacePage} hasTrip={session.turns.length > 0} pending={pending} onReset={startOver} />
+      <Header page={workspacePage} hasTrip={session.turns.length > 0} hotelCount={session.hotels.length} pending={pending} onReset={startOver} />
       <main className="frame workspace" id="main-content" tabIndex={-1}>
         {page === 'planner' && <Planner trip={session.trip} status={session.status} turns={session.turns}
-          canReview={canReview} pending={pending} error={error} lodging={lodging} composer={composer}
+          canReview={canReview} pending={pending} pendingMessage={pendingMessage} error={error} lodging={lodging} composer={composer}
+          hotelCount={session.hotels.length} online={online} onRetryConnection={retryConnection}
           destinationContext={planningDestination && { name: planningDestination.name, note: destinationNote }}
           draft={draft} onDraft={setDraft} onSend={submit} />}
         {page === 'confirmation' && <Confirmation trip={session.trip} status={session.status} canReview={canReview}

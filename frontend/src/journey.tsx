@@ -15,6 +15,20 @@ function Stars({ hotel }: { hotel: Hotel }) {
   return hotel.stars == null ? 'Star rating unavailable' : plural(hotel.stars, 'star')
 }
 
+function StarRow({ hotel }: { hotel: Hotel }) {
+  if (hotel.stars == null || hotel.stars < 1) return <p className="eyebrow">Star rating unavailable</p>
+  return <p className="star-row" aria-label={plural(hotel.stars, 'star') + ' hotel'}>
+    {Array.from({ length: Math.min(hotel.stars, 5) }, (_, index) => <Icon key={index} name="star" />)}
+  </p>
+}
+
+// Derived from the quoted full-stay total; the backend checks out after num_days - 1 nights.
+function nightlyRate(trip: TripSpec | null, hotel: Hotel) {
+  const nights = trip?.num_days && trip.num_days > 1 ? trip.num_days - 1 : null
+  const total = Number(hotel.stay_total)
+  return nights && Number.isFinite(total) ? Math.round(total / nights * 100) / 100 : null
+}
+
 export function Hotels({ trip, hotels, status, reply, compared, selected, onCompare, onSelect, onPreferences }: {
   trip: TripSpec | null; hotels: Hotel[]; status: Status; reply?: string; compared: Hotel[]; selected?: Hotel;
   onCompare: (hotel: Hotel) => void; onSelect: (hotel: Hotel) => void; onPreferences: () => void
@@ -52,19 +66,28 @@ export function Hotels({ trip, hotels, status, reply, compared, selected, onComp
         <label>Sort by<select value={sort} onChange={event => setSort(event.target.value)}><option value="recommended">Recommendation order</option><option value="price">Lowest stay total</option></select></label>
         <button className="button outline" onClick={onPreferences}>Edit search preferences</button>
       </section>
-      <p role="status" className="muted">Showing {results.length} of {hotels.length} returned {hotels.length === 1 ? 'stay' : 'stays'}. Select up to three to compare.</p>
+      <p role="status" className="muted">Showing {results.length} of {hotels.length} live {hotels.length === 1 ? 'offer' : 'offers'}, {sort === 'price' ? 'lowest stay total first' : 'ranked by guest score'}. Select up to three to compare. Prices are full-stay totals for one room.</p>
       {results.length === 0 && <Empty icon="search" title="No stays match these filters"><button className="button outline" onClick={() => { setStars(''); setScore(''); setPrice('') }}>Clear filters</button></Empty>}
       <div className="hotel-grid">{results.map(hotel => {
         const checked = compared.some(item => item.hotel_id === hotel.hotel_id)
-        return <article className="card stay-card" key={hotel.hotel_id}>
-          <div className="stay-mark"><Icon name="villa" /></div>
+        const rank = hotels.indexOf(hotel) + 1
+        const isSelected = selected?.hotel_id === hotel.hotel_id
+        const perNight = nightlyRate(trip, hotel)
+        return <article className={'card stay-card' + (isSelected ? ' is-selected' : '')} key={hotel.hotel_id}>
+          <div className="stay-mark">
+            {sort === 'recommended' && <span className="rank">{rank === 1 ? 'Top pick' : '#' + rank}</span>}
+            {isSelected && <span className="rank selected-tag"><Icon name="check" />Your stay</span>}
+            <Icon name="villa" />
+          </div>
           <div className="card-body">
-            <p className="eyebrow"><Stars hotel={hotel} /></p>
+            <StarRow hotel={hotel} />
             <h2>{hotel.name}</h2>
-            <p>{hotel.guest_score == null ? 'Guest score unavailable' : 'Guest score ' + hotel.guest_score + ' / 10'}</p>
+            {hotel.guest_score == null ? <p className="muted">Guest score unavailable</p> :
+              <p className="score"><span className="score-badge">{hotel.guest_score}</span> guest score out of 10</p>}
           </div>
           <div className="card-actions">
-            <div><strong>{money(hotel.stay_total, hotel.currency)}</strong><p className="muted">{stayLength(trip) || 'Full stay'}</p></div>
+            <div><strong className="price">{money(hotel.stay_total, hotel.currency)}</strong>
+              <p className="muted">{[stayLength(trip) || 'Full stay', perNight && '≈ ' + money(perNight, hotel.currency) + ' / night'].filter(Boolean).join(' · ')}</p></div>
             <div className="controls">
               <label className="check"><input type="checkbox" checked={checked} disabled={!checked && compared.length >= 3} onChange={() => onCompare(hotel)} />Compare<span className="sr-only"> {hotel.name}</span></label>
               <button className="button primary" disabled={selected?.hotel_id === hotel.hotel_id} onClick={() => onSelect(hotel)}>{selected?.hotel_id === hotel.hotel_id ? 'Selected' : 'Select stay'}</button>
