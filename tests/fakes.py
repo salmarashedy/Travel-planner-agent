@@ -11,7 +11,7 @@ class FakeLLM:
         self.calls = []
         self.side_calls = []
 
-    async def chat_structured(self, messages, schema, max_tokens=None):
+    async def chat_structured(self, messages, schema, max_tokens=None, free_order=False):
         if schema.get("title") == "SideAnswer":
             self.side_calls.append(messages)
             answer = self.side_answers.get(messages[-1]["content"], "It's lovely that time of year.")

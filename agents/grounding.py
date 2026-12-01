@@ -2,7 +2,7 @@ import re
 from datetime import date
 
 from schemas.country import COUNTRY_ALIASES, normalize_country
-from schemas.trip import CURRENCY_WORDS
+from schemas.trip import ALLOWED_CURRENCIES, CURRENCY_WORDS
 
 NUMBER_WORDS = {
     "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
@@ -93,13 +93,19 @@ def _country_mentioned(country: str, msg: Message) -> bool:
     return False
 
 
+MONTH_NAMES = [date(2000, m, 1).strftime("%B").lower() for m in range(1, 13)]
+
+
 def date_mentioned(value: date, msg: Message) -> bool:
-    month = value.strftime("%B").lower()
-    return (
-        msg.has(month, month[:3])
-        or str(value.day) in msg.words
-        or bool(msg.words & RELATIVE_DATE_WORDS)
-    )
+    # a month alone isn't enough ("in August" is vague, and the model fills in a day):
+    # the day must be written ("15", "15th"), and if the message names any month,
+    # it must name this one
+    if msg.words & RELATIVE_DATE_WORDS:
+        return True
+    if not re.search(rf"(?<!\d){value.day}(?:st|nd|rd|th)?(?!\d)", msg.text):
+        return False
+    named = {i for i, name in enumerate(MONTH_NAMES, start=1) if msg.has(name, name[:3])}
+    return not named or value.month in named
 
 
 def is_grounded(field: str, value, msg: Message, region_kept: bool = False) -> bool:
@@ -195,12 +201,33 @@ def unclear_mentioned(field: str, msg: Message) -> bool:
     return hints is None or bool(msg.words & hints)
 
 
+def recover_currency(extraction, msg: Message):
+    # the model sometimes gives a budget but leaves out a currency the user wrote;
+    # fill it in only when the message names exactly one currency, using the same
+    # check merge uses, so "$" or "pounds" on their own still never count
+    updates = extraction.updates
+    if updates.budget_currency is not None:
+        return extraction
+    if updates.budget_amount is None and updates.accommodation_budget_amount is None:
+        return extraction
+    if any(c.field == "budget_currency" for c in extraction.conflicts):
+        return extraction
+    named = [code for code in ALLOWED_CURRENCIES if is_grounded("budget_currency", code, msg)]
+    if len(named) != 1:
+        return extraction
+    return extraction.model_copy(update={
+        "updates": updates.model_copy(update={"budget_currency": named[0]}),
+        "unclear": [f for f in extraction.unclear if f != "budget_currency"],
+    })
+
+
 def tidy_extraction(extraction, message: str):
     msg = Message(message)
-    return extraction.model_copy(update={
+    tidied = extraction.model_copy(update={
         "message_type": correct_message_type(extraction.message_type, message),
         "unclear": [f for f in extraction.unclear if unclear_mentioned(f, msg)],
     })
+    return recover_currency(tidied, msg)
 
 
 def question_mentioned(question: str, msg: Message) -> bool:

@@ -114,11 +114,14 @@ class OllamaClient:
         messages: list[dict[str, str]],
         schema: dict[str, Any],
         max_tokens: int | None = None,
+        free_order: bool = False,
     ) -> str:
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
-            "format": schema,
+            # a schema makes Ollama write the keys in the schema's order, so a model that
+            # writes facts in the user's order can skip some; "json" only asks for valid JSON
+            "format": "json" if free_order else schema,
             "stream": False,
             "think": False,
             "options": {
