@@ -20,7 +20,7 @@ class FakeLLM:
         self.answers = list(answers)
         self.calls = []
 
-    async def chat_structured(self, messages, schema):
+    async def chat_structured(self, messages, schema, free_order=False):
         self.calls.append(messages)
         answer = self.answers.pop(0)
         if isinstance(answer, Exception):
