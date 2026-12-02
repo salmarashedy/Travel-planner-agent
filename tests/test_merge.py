@@ -288,7 +288,7 @@ def test_bad_value_does_not_wipe_out_good_ones():
     r = run("Italy, -2 people", found(country="Italy", party_size=-2))
     assert r.spec.country == "Italy"
     assert r.spec.party_size is None
-    assert r.rejected == {"party_size": "The group can be from 1 to 20 people."}
+    assert r.rejected == {"party_size": "The group needs at least 1 person."}
 
 
 def test_bad_value_keeps_the_old_one():

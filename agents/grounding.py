@@ -16,6 +16,13 @@ PEOPLE_WORDS = {
     "traveller", "travellers", "traveler", "travelers", "parents", "mom", "dad",
     "mother", "father", "brother", "sister", "group",
 }
+CHILD_WORDS = {
+    "kid", "kids", "child", "children", "childern", "son", "sons", "daughter", "daughters",
+    "baby", "babies", "toddler", "toddlers", "infant", "infants", "teen", "teens",
+    "teenager", "teenagers", "boy", "boys", "girl", "girls",
+}
+FAMILY_WORDS = {"family", "families"}
+ROOM_WORDS = {"room", "rooms"}
 PER_PERSON_PHRASES = ("each", "per person", "pp", "a head", "per head", "apiece")
 TOTAL_PHRASES = ("total", "altogether", "overall", "for all of us", "for everyone")
 REVIEW_WORDS = ("review", "rating", "rated", "score")
@@ -143,12 +150,39 @@ def is_grounded(field: str, value, msg: Message, region_kept: bool = False) -> b
         return msg.has(*PER_PERSON_PHRASES) if value == "per_person" else msg.has(*TOTAL_PHRASES)
     if field == "hotel_stars":
         return msg.contains("star") and msg.mentions_number(value)
+    if field == "rooms":
+        return rooms_grounded(value, msg)
     if field == "min_review_score":
         scores = re.findall(r"(?<![\w.-])-?\d+(?:\.\d+)?(?!\w|\.\d)", msg.text)
         return msg.contains(*REVIEW_WORDS) and any(
             float(score) == value for score in scores
         )
     return True
+
+
+def rooms_grounded(rooms: list[dict], msg: Message) -> bool:
+    # every number in the room plan must be in the message, so the model can't
+    # invent a split, an adult count or a child's age
+    if not msg.words & ROOM_WORDS:
+        return False
+    for room in rooms:
+        count = room.get("count", 1)
+        if count != 1 and not msg.mentions_number(count):
+            return False
+        if not (msg.mentions_number(room["adults"]) or msg.words & PEOPLE_WORDS):
+            return False
+        if not all(msg.mentions_number(age) for age in room.get("children_ages", [])):
+            return False
+    return True
+
+
+def children_left_out(rooms: list[dict], msg: Message) -> bool:
+    # "2 rooms for us and the kids" read as adults only: the ages are missing;
+    # a "family" may have children too, unless the user says they are adults
+    if any(r.get("children_ages") for r in rooms):
+        return False
+    family = bool(msg.words & FAMILY_WORDS) and not msg.words & {"adult", "adults"}
+    return family or bool(msg.words & CHILD_WORDS)
 
 
 def interest_mentioned(interest: str, msg: Message) -> bool:
@@ -192,6 +226,7 @@ UNCLEAR_HINTS = {
         "christmas", "easter", "weekend", "month", "year", "decamber"},
     "num_days": {"few", "couple", "several", "week", "weeks", "while", "days", "nights"},
     "party_size": PEOPLE_WORDS | {"few", "some", "us", "we", "group", "couple"},
+    "rooms": ROOM_WORDS | CHILD_WORDS,
     "country": {"somewhere", "anywhere", "europe", "asia", "africa", "america", "abroad"},
 }
 

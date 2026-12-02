@@ -7,13 +7,14 @@ from pydantic import ValidationError
 
 from agents.grounding import (
     Message,
+    children_left_out,
     date_mentioned,
     either_or,
     interest_mentioned,
     is_grounded,
     question_mentioned,
 )
-from schemas.trip import Extraction, TripSpec
+from schemas.trip import Extraction, RoomRequest, TripSpec, expand_rooms
 
 logger = logging.getLogger(__name__)
 
@@ -24,10 +25,14 @@ REASONS = {
     "budget_amount": "The budget needs to be more than 0.",
     "accommodation_budget_amount": "The accommodation budget needs to be more than 0.",
     "budget_currency": "I can work with EUR, USD, EGP or GBP.",
-    "party_size": "The group can be from 1 to 20 people.",
+    "party_size": "The group needs at least 1 person.",
     "hotel_stars": "Hotel stars go from 1 to 5.",
     "min_review_score": "Review scores go from 0 to 10.",
+    "rooms": "Each room needs at least 1 adult, and children's ages go from 0 to 17.",
 }
+CHILD_AGES_NEEDED = (
+    "Please tell me who is in each room: how many adults, and the age of each child."
+)
 
 
 @dataclass
@@ -77,6 +82,10 @@ def merge(spec: TripSpec, extraction: Extraction, message: str, today: date) -> 
             continue
         if not is_grounded(name, updates[name], msg, region_kept=region_kept):
             result.dropped.append(f"{name}={updates.pop(name)!r}")
+        elif name == "rooms" and children_left_out(updates["rooms"], msg):
+            # never count children as adults or make up their ages
+            result.dropped.append(f"rooms={updates.pop('rooms')!r}")
+            result.rejected["rooms"] = CHILD_AGES_NEEDED
 
     # dates go last so the day count we work out isn't checked against the text
     _check_dates(updates, msg, today, spec, result)
@@ -84,6 +93,9 @@ def merge(spec: TripSpec, extraction: Extraction, message: str, today: date) -> 
     new = spec.model_copy(deep=True)
     for name, value in updates.items():
         try:
+            if name == "rooms":
+                # a new room plan replaces the old one as a whole
+                value = expand_rooms([RoomRequest.model_validate(r) for r in value])
             setattr(new, name, value)
         except ValidationError as error:
             result.rejected[name] = _reason(name, error)

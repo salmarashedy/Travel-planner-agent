@@ -3,12 +3,16 @@ from dataclasses import dataclass
 from datetime import date
 
 from agents.decide import Decision
-from schemas.trip import TripSpec
+from schemas.trip import RoomOccupancy, TripSpec
 
 FALLBACK = "Sorry, I didn't catch that. Could you rephrase?"
 CONFIRMED = "Great, searching for hotels now..."
 STRICT_AFTER = 3
 
+ROOMS_QUESTION = (
+    "How should everyone be split into hotel rooms? For example: 3 rooms with 2 adults each, "
+    "or 1 room with 2 adults and children aged 5 and 9."
+)
 QUESTIONS = {
     "country": "Which country would you like to visit?",
     "region": "Which city or area would you like to stay in?",
@@ -19,6 +23,7 @@ QUESTIONS = {
     "party_size": "How many people are travelling, counting children?",
     "hotel_stars": "How many stars would you like for the hotel (1 to 5)?",
     "min_review_score": "What is the lowest review score you'd accept (0 to 10)?",
+    "rooms": ROOMS_QUESTION,
 }
 VAGUE_QUESTIONS = {
     "country": "Which country exactly?",
@@ -32,6 +37,7 @@ STRICT_HINTS = {
     "country": "Please reply with just the country name, like Italy.",
     "start_date": "Please reply with a date, like 10 June 2027.",
     "budget_currency": "Please reply with one of: EUR, USD, EGP or GBP.",
+    "rooms": "Please reply like: 2 rooms, 2 adults each.",
 }
 NUMBER_HINT = "Please reply with just a number, like {example}."
 NUMBER_EXAMPLES = {"num_days": "7", "budget_amount": "1500", "party_size": "2",
@@ -56,7 +62,26 @@ def show_date(value: date) -> str:
     return f"{value.day} {value:%B %Y}"
 
 
+def describe_room(room: RoomOccupancy) -> str:
+    text = f"{room.adults} adult{'s' if room.adults != 1 else ''}"
+    ages = room.children_ages
+    if ages:
+        listed = ", ".join(map(str, ages[:-1])) + f" and {ages[-1]}" if len(ages) > 1 else str(ages[0])
+        text += f" and {'a child' if len(ages) == 1 else 'children'} aged {listed}"
+    return text
+
+
+def describe_rooms(rooms: list[RoomOccupancy]) -> str:
+    count = f"{len(rooms)} room{'s' if len(rooms) != 1 else ''}"
+    texts = [describe_room(room) for room in rooms]
+    if len(set(texts)) == 1:
+        return f"{count}, {texts[0]}{' each' if len(rooms) > 1 else ''}"
+    return f"{count}: {'; '.join(texts)}"
+
+
 def show_value(value) -> str:
+    if isinstance(value, list) and value and isinstance(value[0], RoomOccupancy):
+        return describe_rooms(value)
     if isinstance(value, date):
         return show_date(value)
     if isinstance(value, (int, float)):
@@ -114,6 +139,8 @@ def summary(spec: TripSpec) -> str:
         parts.append(f"{hotel_budget} {currency} for accommodation".strip())   
     if spec.party_size:
         parts.append(f"{spec.party_size} traveller{'s' if spec.party_size != 1 else ''}")
+    if spec.rooms:
+        parts.append(describe_rooms(spec.rooms))
     if spec.hotel_stars:
         parts.append(mark(f"{spec.hotel_stars}-star hotels", "hotel_stars"))
     if spec.min_review_score is not None:

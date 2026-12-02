@@ -12,6 +12,8 @@ export interface TripSpec {
   min_review_score: number | null
   interests: Array<'history' | 'food' | 'nature' | 'shopping' | 'adventure' | 'beaches'>
   from_memory: string[]
+  // one entry per hotel room; null until the traveler says how to split the group
+  rooms?: Array<{ adults: number; children_ages: number[] }> | null
 }
 
 export interface Hotel {
