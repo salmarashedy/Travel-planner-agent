@@ -66,6 +66,7 @@ def test_the_four_turn_example_through_the_api(client):
         "min_review_score": None,
         "interests": [],
         "from_memory": [],
+        "rooms": None,
     }
 
 

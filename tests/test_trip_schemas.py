@@ -105,7 +105,7 @@ def test_unclear_currency_words_are_refused(word):
         ("budget_amount", -100),
         ("budget_currency", "JPY"),
         ("party_size", 0),
-        ("party_size", 21),
+        ("party_size", -1),
         ("hotel_stars", 6),
         ("min_review_score", 11),
         ("interests", ["skiing"]),

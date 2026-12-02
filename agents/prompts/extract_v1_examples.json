@@ -24,6 +24,14 @@
     "answer": {"message_type": "trip_info", "interests_add": ["beaches"], "interests_remove": ["history"]}
   },
   {
+    "message": "6 adults, 3 rooms with 2 adults in each",
+    "answer": {"message_type": "trip_info", "updates": {"party_size": 6, "rooms": [{"count": 3, "adults": 2, "children_ages": []}]}}
+  },
+  {
+    "message": "one room for me, my husband and our kids aged 4 and 8",
+    "answer": {"message_type": "trip_info", "updates": {"party_size": 4, "rooms": [{"count": 1, "adults": 2, "children_ages": [4, 8]}]}}
+  },
+  {
     "message": "thanks!",
     "answer": {"message_type": "greeting"}
   }

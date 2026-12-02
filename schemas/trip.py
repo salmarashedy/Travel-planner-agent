@@ -1,5 +1,5 @@
 from datetime import date
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -20,6 +20,7 @@ FieldName = Literal[
     "party_size",
     "hotel_stars",
     "min_review_score",
+    "rooms",
 ]
 
 ALLOWED_CURRENCIES: tuple[str, ...] = ("EUR", "USD", "EGP", "GBP")
@@ -49,6 +50,45 @@ REQUIRED_FIELDS: tuple[str, ...] = (
 )
 
 
+# children are 0 to 17; LiteAPI doesn't publish an age range, so this is ours
+MAX_CHILD_AGE = 17
+ChildAge = Annotated[int, Field(ge=0, le=MAX_CHILD_AGE)]
+
+
+class RoomOccupancy(BaseModel):
+    """One hotel room: LiteAPI takes one occupancy like this per room."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    adults: int = Field(ge=1)
+    children_ages: list[ChildAge] = Field(default_factory=list)
+
+    @property
+    def guests(self) -> int:
+        return self.adults + len(self.children_ages)
+
+
+class RoomRequest(BaseModel):
+    """How the model reports rooms: `count` rooms that each hold the same people.
+
+    Adults and ages are checked when they reach TripSpec, so merge can say why.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    count: int = Field(default=1, ge=1)
+    adults: int
+    children_ages: list[int] = Field(default_factory=list)
+
+
+def expand_rooms(requests: list[RoomRequest]) -> list[RoomOccupancy]:
+    return [
+        RoomOccupancy(adults=r.adults, children_ages=list(r.children_ages))
+        for r in requests
+        for _ in range(r.count)
+    ]
+
+
 # past start dates are allowed here on purpose, so an old chat can still load;
 # merge and decide check the date instead
 class TripSpec(BaseModel):
@@ -62,11 +102,13 @@ class TripSpec(BaseModel):
     accommodation_budget_amount: float | None = Field(default=None, gt=0)
     budget_currency: Currency | None = None
     budget_scope: BudgetScope = "total"
-    party_size: int | None = Field(default=None, ge=1, le=20)
+    party_size: int | None = Field(default=None, ge=1)
     hotel_stars: int | None = Field(default=None, ge=1, le=5)
     min_review_score: float | None = Field(default=None, ge=0, le=10)
     interests: list[Interest] = Field(default_factory=list)
     from_memory: list[str] = Field(default_factory=list)
+    # None means not given yet; trips saved before rooms existed load as None
+    rooms: list[RoomOccupancy] | None = Field(default=None, min_length=1)
 
     @field_validator("country")
     @classmethod
@@ -95,6 +137,21 @@ class TripSpec(BaseModel):
     def is_complete(self) -> bool:
         return not self.missing_required()
 
+    def room_issue(self) -> str | None:
+        """Why the rooms don't fit the group, or None when they fit or can't be checked yet.
+
+        A mismatch is kept rather than refused, so changing the group size later
+        doesn't lose the rooms; the bot asks the user to fix them instead.
+        """
+        if self.rooms is None or self.party_size is None:
+            return None
+        guests = sum(room.guests for room in self.rooms)
+        if guests == self.party_size:
+            return None
+        people = f"{guests} traveller{'s' if guests != 1 else ''}"
+        group = f"{self.party_size} {'person' if self.party_size == 1 else 'people'}"
+        return f"The rooms you gave hold {people}, but the group is {group}."
+
 
 # dates stay as text so one badly written date doesn't break the whole answer
 class Updates(BaseModel):
@@ -112,6 +169,7 @@ class Updates(BaseModel):
     party_size: int | None = None
     hotel_stars: int | None = None
     min_review_score: float | None = None
+    rooms: list[RoomRequest] | None = Field(default=None, min_length=1)
 
 
 class Conflict(BaseModel):

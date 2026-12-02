@@ -51,7 +51,7 @@ export function Hotels({ trip, hotels, status, reply, compared, selected, onComp
     {hotels.length === 0 ? <Empty icon="villa" title={status === 'confirmed' ? 'Accommodation for your journey' : 'Confirm your trip to continue'}>
       <p>{status === 'confirmed' ? reply : 'Return to your planner to complete and confirm your trip details.'}</p>
       {status === 'confirmed' ? <button className="button primary" onClick={onPreferences}>Set accommodation preferences</button> : <a href="#planner" className="button primary">Return to planner</a>}
-      <p className="muted">Hotel search currently supports New York stays of at least two days for two adults in one room, priced in USD.</p>
+      <p className="muted">Hotel search currently supports New York stays of at least two days, priced in USD.</p>
     </Empty> : <>
       <section className="card filters" aria-label="Filter hotel results">
         <label>Maximum stay total{trip?.budget_currency && ' (' + trip.budget_currency + ')'}
@@ -66,7 +66,7 @@ export function Hotels({ trip, hotels, status, reply, compared, selected, onComp
         <label>Sort by<select value={sort} onChange={event => setSort(event.target.value)}><option value="recommended">Recommendation order</option><option value="price">Lowest stay total</option></select></label>
         <button className="button outline" onClick={onPreferences}>Edit search preferences</button>
       </section>
-      <p role="status" className="muted">Showing {results.length} of {hotels.length} live {hotels.length === 1 ? 'offer' : 'offers'}, {sort === 'price' ? 'lowest stay total first' : 'ranked by guest score'}. Select up to three to compare. Prices are full-stay totals for one room.</p>
+      <p role="status" className="muted">Showing {results.length} of {hotels.length} live {hotels.length === 1 ? 'offer' : 'offers'}, {sort === 'price' ? 'lowest stay total first' : 'ranked by guest score'}. Select up to three to compare. Prices are full-stay totals for all your rooms.</p>
       {results.length === 0 && <Empty icon="search" title="No stays match these filters"><button className="button outline" onClick={() => { setStars(''); setScore(''); setPrice('') }}>Clear filters</button></Empty>}
       <div className="hotel-grid">{results.map(hotel => {
         const checked = compared.some(item => item.hotel_id === hotel.hotel_id)

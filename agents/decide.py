@@ -43,6 +43,11 @@ def decide(
         spec = spec.model_copy(update={"start_date": None})
         rejected["start_date"] = "That start date has now passed."
 
+    # a new group size can leave the rooms holding the wrong number of people
+    room_issue = spec.room_issue()
+    if room_issue and "rooms" not in rejected:
+        rejected["rooms"] = room_issue
+
     needs = open_needs(spec, rejected, extraction.unclear)
     kind = extraction.message_type
 
