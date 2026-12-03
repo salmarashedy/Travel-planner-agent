@@ -388,7 +388,11 @@ def test_six_adults_in_three_rooms_through_chat(ny_chat, liteapi):
     assert body["reply"].startswith("Trip confirmed. I found 1 matching hotel offer(s).")
     assert "3 rooms, 2 adults each" in body["reply"]
     assert [set(h) for h in body["hotels"]] == [
-        {"hotel_id", "name", "stars", "guest_score", "stay_total", "currency"}]
+        {
+            "hotel_id", "name", "stars", "guest_score", "stay_total",
+            "currency", "address", "latitude", "longitude",
+        }
+    ]
     assert Decimal(body["hotels"][0]["stay_total"]) == Decimal(900)
     assert body["trip_spec"]["rooms"] == [{"adults": 2, "children_ages": []}] * 3
 

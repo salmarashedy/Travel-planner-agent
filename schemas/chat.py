@@ -20,6 +20,9 @@ class HotelRecommendation(BaseModel):
     guest_score: Decimal | None
     stay_total: Decimal
     currency: str
+    address: str | None = None
+    latitude: float | None = None
+    longitude: float | None = None
 
 class ChatResponse(BaseModel):
     reply: str

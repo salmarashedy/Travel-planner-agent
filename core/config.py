@@ -25,6 +25,8 @@ class Settings(BaseSettings):
     ollama_seed: int = Field(default=42, validation_alias="OLLAMA_SEED")
     ollama_num_ctx: int = Field(default=8192, gt=0, validation_alias="OLLAMA_NUM_CTX")
     database_url: str | None = Field(default=None, validation_alias="DATABASE_URL")
+    geoapify_api_key: str | None = Field(default=None, validation_alias="GEOAPIFY_API_KEY")
+    geoapify_timeout: float = Field(default=20.0, gt=0, validation_alias="GEOAPIFY_TIMEOUT")
     mlflow_tracking_uri: str = Field(
         # MLflow 3 refuses a plain ./mlruns folder
         default="sqlite:///mlflow.db", validation_alias="MLFLOW_TRACKING_URI"

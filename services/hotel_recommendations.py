@@ -216,6 +216,24 @@ def evaluate_offer(offer, occupancies: list[dict], currency: str) -> OfferCheck:
     return OfferCheck("complete", total=total + at_hotel)
 
 
+def _coordinate(value) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _hotel_coordinates(details: dict) -> tuple[float | None, float | None]:
+    location = details.get("location") if isinstance(details.get("location"), dict) else {}
+    lat = _coordinate(location.get("latitude", details.get("latitude")))
+    lon = _coordinate(location.get("longitude", details.get("longitude")))
+    if lat is None or lon is None:
+        return None, None
+    return lat, lon
+
+
 def find_hotels(search_request, *, required_stars, min_guest_score, budget) -> HotelSearchOutcome:
     rates_response = call_liteapi("/hotels/rates", search_request)
     if not isinstance(rates_response, dict):
@@ -277,6 +295,7 @@ def find_hotels(search_request, *, required_stars, min_guest_score, budget) -> H
             )
             continue
 
+        latitude, longitude = _hotel_coordinates(details)
         hotels.append({
             "hotel_id": hotel_id,
             "name": details["name"],
@@ -284,6 +303,9 @@ def find_hotels(search_request, *, required_stars, min_guest_score, budget) -> H
             "guest_score": details.get("rating"),
             "stay_total": stay_total,
             "currency": currency,
+            "address": details.get("address"),
+            "latitude": latitude,
+            "longitude": longitude,
         })
 
     if failed_lookups and not hotels:
