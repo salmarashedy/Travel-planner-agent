@@ -49,6 +49,18 @@ def decide(
         rejected["rooms"] = room_issue
 
     needs = open_needs(spec, rejected, extraction.unclear)
+    # Only request nationality once a hotel search is otherwise ready.
+    if (
+        not needs
+        and spec.region
+        and spec.accommodation_budget_amount is not None
+        and spec.rooms
+        and spec.num_days is not None
+        and spec.num_days >= 2
+        and not spec.guest_nationality
+    ):
+        needs.append("guest_nationality")
+
     kind = extraction.message_type
 
     def result(action: Action, **kwargs) -> Decision:
