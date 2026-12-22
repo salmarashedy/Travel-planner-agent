@@ -38,7 +38,10 @@ def test_any_real_country_is_accepted_and_normalised(raw, expected):
     assert normalize_country(raw) == expected
 
 
-@pytest.mark.parametrize("raw", ["Narnia", "Europe", "Paris", "Korea", "", "   "])
+@pytest.mark.parametrize(
+    "raw",
+    ["Narnia", "Europe", "Paris", "Korea", "", "   "]
+)
 def test_unknown_or_ambiguous_country_is_refused(raw):
     with pytest.raises(ValueError):
         normalize_country(raw)
@@ -73,6 +76,7 @@ def test_full_form_is_complete():
         budget_currency="EUR",
         party_size=2,
     )
+
     assert spec.is_complete()
     assert spec.budget_scope == "total"
 
@@ -83,17 +87,43 @@ def test_currency_is_uppercased():
 
 @pytest.mark.parametrize(
     ("word", "code"),
-    [("euros", "EUR"), ("Euro", "EUR"), ("€", "EUR"), ("US dollars", "USD"),
-     ("Egyptian pounds", "EGP"), ("sterling", "GBP")],
+    [
+        ("euros", "EUR"),
+        ("Euro", "EUR"),
+        ("€", "EUR"),
+        ("US dollars", "USD"),
+        ("Egyptian pounds", "EGP"),
+        ("sterling", "GBP"),
+    ],
 )
 def test_clear_currency_words_become_codes(word, code):
     assert TripSpec(budget_currency=word).budget_currency == code
 
 
-@pytest.mark.parametrize("word", ["$", "£", "dollars", "pounds"])
+@pytest.mark.parametrize(
+    "word",
+    ["$", "£", "dollars", "pounds"]
+)
 def test_unclear_currency_words_are_refused(word):
     with pytest.raises(ValidationError):
         TripSpec(budget_currency=word)
+
+
+@pytest.mark.parametrize(
+    ("currency", "expected"),
+    [
+        ("JPY", "JPY"),
+        ("aed", "AED"),
+        ("Indian rupees", "INR"),
+        ("Taiwan dollars", "TWD"),
+        ("Turkish lira", "TRY"),
+        ("Egyptian pounds", "EGP"),
+        ("Swiss francs", "CHF"),
+    ],
+)
+def test_international_currencies(currency, expected):
+    spec = TripSpec(budget_currency=currency)
+    assert spec.budget_currency == expected
 
 
 @pytest.mark.parametrize(
@@ -103,7 +133,7 @@ def test_unclear_currency_words_are_refused(word):
         ("num_days", 61),
         ("budget_amount", 0),
         ("budget_amount", -100),
-        ("budget_currency", "JPY"),
+        ("budget_currency", "ZZZ"),
         ("party_size", 0),
         ("party_size", -1),
         ("hotel_stars", 6),
@@ -118,13 +148,17 @@ def test_out_of_range_values_are_refused(field, value):
 
 def test_assignment_is_validated_so_bad_values_cannot_be_stored():
     spec = TripSpec(party_size=2)
+
     with pytest.raises(ValidationError):
         spec.party_size = -2
+
     assert spec.party_size == 2
 
 
 def test_past_start_date_is_allowed_in_the_form_itself():
-    assert TripSpec(start_date=date(2000, 1, 1)).start_date == date(2000, 1, 1)
+    assert TripSpec(
+        start_date=date(2000, 1, 1)
+    ).start_date == date(2000, 1, 1)
 
 
 def test_unknown_field_is_refused():
@@ -134,8 +168,11 @@ def test_unknown_field_is_refused():
 
 def test_minimal_extraction_has_empty_defaults():
     ex = Extraction(message_type="yes")
+
     assert ex.updates.model_dump(exclude_none=True) == {}
-    assert ex.unclear == [] and ex.conflicts == [] and ex.side_question is None
+    assert ex.unclear == []
+    assert ex.conflicts == []
+    assert ex.side_question is None
 
 
 def test_extraction_parses_model_json():
@@ -146,6 +183,7 @@ def test_extraction_parses_model_json():
         ' "unclear": ["budget_amount"],'
         ' "conflicts": [{"field": "num_days", "options": ["7", "10"]}]}'
     )
+
     assert ex.updates.country == "Italy"
     assert ex.updates.start_date == "2027-06-10"
     assert ex.interests_add == ["history", "food"]
@@ -171,4 +209,7 @@ def test_extraction_schema_is_json_serialisable_for_ollama():
     import json
 
     schema = Extraction.model_json_schema()
-    assert json.loads(json.dumps(schema))["properties"]["message_type"]
+
+    assert json.loads(
+        json.dumps(schema)
+    )["properties"]["message_type"]
