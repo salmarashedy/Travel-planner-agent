@@ -11,6 +11,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+import services.chat_service as chat_module
 import services.hotel_recommendations as hotel_api
 from main import create_app
 from services.place_recommendations import GeoapifyPlanService, MALL_CATEGORY, RESTAURANT_CATEGORY
@@ -107,6 +108,15 @@ class FakeGeoapifyTransport:
         return httpx.Response(404)
 
 
+@pytest.fixture(autouse=True)
+def fresh_directories():
+    hotel_api._city_index.cache_clear()
+    chat_module._supported_hotel_currencies.cache_clear()
+    yield
+    hotel_api._city_index.cache_clear()
+    chat_module._supported_hotel_currencies.cache_clear()
+
+
 def make_plan_client(chat_service, *, fail_places: bool = False):
     fake_geo = FakeGeoapifyTransport(fail_places=fail_places)
     async_http = httpx.AsyncClient(transport=httpx.MockTransport(fake_geo.handler))
@@ -120,6 +130,10 @@ class FakeLiteAPIWithLocation:
         self.include_coords = include_coords
 
     def __call__(self, path, body=None):
+        if path == "/data/currencies":
+            return {"data": [{"code": "USD"}]}
+        if path.startswith("/data/cities"):
+            return {"data": [{"city": "New York"}]}
         if path == "/hotels/rates":
             return {
                 "data": [
@@ -161,7 +175,7 @@ class FakeLiteAPIWithLocation:
 
 
 NY_MSG = (
-    "2 days in New York from June 10, 4000 USD total with 2000 USD for accommodation, "
+    "I am Egyptian. 2 days in New York from June 10, 4000 USD total with 2000 USD for accommodation, "
     "2 people, 1 room with 2 adults"
 )
 NY_EXTRACTION = trip(
@@ -174,6 +188,7 @@ NY_EXTRACTION = trip(
     budget_currency="USD",
     party_size=2,
     rooms=[{"count": 1, "adults": 2}],
+    guest_nationality="Egyptian",
 )
 
 
