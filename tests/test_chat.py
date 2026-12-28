@@ -102,6 +102,7 @@ def test_the_four_turn_example_through_the_api(client):
         "num_days": 7,
         "budget_amount": 2000.0,
         "accommodation_budget_amount": None,
+        "accommodation_budget_scope": "total",
         "budget_currency": "EUR",
         "budget_scope": "total",
         "party_size": 2,

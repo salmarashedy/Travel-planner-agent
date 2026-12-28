@@ -37,6 +37,10 @@ QUESTIONS = {
 
     "budget_amount": "What is your budget for the trip?",
 
+    "accommodation_budget_amount": (
+        "How much can you spend on accommodation for the whole stay?"
+    ),
+
     "budget_currency": (
         "Which currency is your budget in? "
         "For example, USD, EUR, EGP, JPY or AED."
@@ -115,6 +119,7 @@ NUMBER_HINT = "Please reply with just a number, like {example}."
 NUMBER_EXAMPLES = {
     "num_days": "7",
     "budget_amount": "1500",
+    "accommodation_budget_amount": "800",
     "party_size": "2",
     "hotel_stars": "4",
     "min_review_score": "8",
@@ -380,7 +385,9 @@ def summary(spec: TripSpec) -> str:
         currency = spec.budget_currency or ""
 
         parts.append(
-            f"{hotel_budget} {currency} for accommodation"
+            f"{hotel_budget} {currency} "
+            f"{'per person ' if spec.accommodation_budget_scope == 'per_person' else ''}"
+            "for accommodation"
             .replace("  ", " ")
             .strip()
         )

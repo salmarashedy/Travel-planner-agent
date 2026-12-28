@@ -303,6 +303,8 @@ class TripSpec(BaseModel):
         gt=0
     )
 
+    accommodation_budget_scope: BudgetScope = "total"
+
     budget_currency: Currency | None = None
 
     budget_scope: BudgetScope = "total"
@@ -398,6 +400,47 @@ class TripSpec(BaseModel):
             for name in REQUIRED_FIELDS
             if getattr(self, name) is None
         ]
+
+    def _for_group(
+        self,
+        amount: float | None,
+        scope: str
+    ) -> float | None:
+
+        if amount is None or scope == "total":
+            return amount
+
+        # can't be worked out until the group size is known
+        return (
+            None
+            if self.party_size is None
+            else amount * self.party_size
+        )
+
+    def trip_total(self) -> float | None:
+        """The trip budget for the whole group."""
+        return self._for_group(self.budget_amount, self.budget_scope)
+
+    def accommodation_total(self) -> float | None:
+        """The accommodation budget for the whole group and stay."""
+        return self._for_group(
+            self.accommodation_budget_amount,
+            self.accommodation_budget_scope
+        )
+
+    def budget_issue(self) -> str | None:
+        """Why the two budgets don't fit together, or None when they do."""
+        trip, hotel = self.trip_total(), self.accommodation_total()
+
+        if trip is None or hotel is None or hotel <= trip:
+            return None
+
+        currency = f" {self.budget_currency}" if self.budget_currency else ""
+
+        return (
+            f"The accommodation budget comes to {hotel:,.0f}{currency}, "
+            f"which is more than the whole trip budget of {trip:,.0f}{currency}."
+        )
 
     def is_complete(self) -> bool:
         return not self.missing_required()

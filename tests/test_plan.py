@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 import services.chat_service as chat_module
 import services.hotel_recommendations as hotel_api
+from core.config import Settings
 from main import create_app
 from services.place_recommendations import GeoapifyPlanService, MALL_CATEGORY, RESTAURANT_CATEGORY
 from tests.fakes import trip
@@ -121,7 +122,8 @@ def make_plan_client(chat_service, *, fail_places: bool = False):
     fake_geo = FakeGeoapifyTransport(fail_places=fail_places)
     async_http = httpx.AsyncClient(transport=httpx.MockTransport(fake_geo.handler))
     plan_service = GeoapifyPlanService(api_key="test-key", client=async_http)
-    app = create_app(chat_service=chat_service, plan_service=plan_service)
+    settings = Settings(ENABLE_TEST_ENDPOINTS=True)
+    app = create_app(chat_service=chat_service, plan_service=plan_service, settings=settings)
     return TestClient(app), fake_geo
 
 

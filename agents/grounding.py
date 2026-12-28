@@ -47,6 +47,16 @@ PER_PERSON_PHRASES = (
 )
 
 
+PER_NIGHT_PHRASES = ("per night", "a night", "each night", "every night", "nightly", "/night")
+
+
+ACCOMMODATION_WORDS = ("hotel", "hotels", "accommodation", "lodging")
+
+
+# in an answer about accommodation, these mean the amount is for the trip after all
+WHOLE_TRIP_PHRASES = ("trip", "whole budget", "total budget", "overall budget")
+
+
 TOTAL_PHRASES = (
     "total", "altogether", "overall", "for all of us", "for everyone"
 )
@@ -481,7 +491,8 @@ def is_grounded(
     field: str,
     value,
     msg: Message,
-    region_kept: bool = False
+    region_kept: bool = False,
+    pending: str | None = None
 ) -> bool:
 
     if field == "guest_nationality":
@@ -520,11 +531,10 @@ def is_grounded(
         return msg.mentions_amount(value)
 
     if field == "accommodation_budget_amount":
-        return msg.mentions_amount(value) and msg.has(
-            "hotel",
-            "hotels",
-            "accommodation",
-            "lodging"
+        # "800" is enough when we have just asked for this amount
+        return msg.mentions_amount(value) and (
+            pending == "accommodation_budget_amount"
+            or msg.has(*ACCOMMODATION_WORDS)
         )
 
     if field == "budget_currency":
@@ -570,6 +580,79 @@ def is_grounded(
         )
 
     return True
+
+
+# --- Accommodation budget -----------------------------------------------------
+
+
+BARE_AMOUNT = re.compile(
+    r"(?:(?:about|around|roughly|maybe|up to|max|maximum|at most|no more than|under|say|"
+    r"i can spend|we can spend|it's|its) )*"
+    r"[a-z]{0,3} ?[$€£¥]? ?(?P<number>\d+(?:\.\d+)?) ?(?P<thousands>k\b)?"
+    r" ?(?:[$€£¥]|[a-z]{3,}(?: [a-z]+)?)?"
+    r"(?: (?:max|maximum|total|in total|each|per person|pp))?"
+)
+
+
+def bare_amount(msg: Message) -> float | None:
+    """The amount in a message that is only an amount: "800", "about 800 USD", "1.5k"."""
+    text = " ".join(msg.text.split()).strip(" .!")
+    match = BARE_AMOUNT.fullmatch(text)
+
+    if not match:
+        return None
+
+    value = float(match["number"]) * (1000 if match["thousands"] else 1)
+
+    return value if value > 0 and msg.mentions_amount(value) else None
+
+
+def answer_accommodation(extraction, msg: Message):
+    """Read an amount as the accommodation budget when that is what we just asked for.
+
+    The model often files a bare "800" under the trip budget, or finds nothing in it.
+    """
+    updates = extraction.updates
+
+    if msg.has(*WHOLE_TRIP_PHRASES) or updates.accommodation_budget_amount is not None:
+        # with both reported, a repeated number is one answer, not two budgets
+        if (
+            updates.budget_amount is not None
+            and updates.budget_amount == updates.accommodation_budget_amount
+            and not msg.has(*WHOLE_TRIP_PHRASES)
+        ):
+            return extraction.model_copy(update={
+                "updates": updates.model_copy(update={"budget_amount": None})
+            })
+        return extraction
+
+    amount = updates.budget_amount or bare_amount(msg)
+
+    if amount is None:
+        return extraction
+
+    return extraction.model_copy(update={
+        "message_type": "trip_info",
+        "updates": updates.model_copy(update={
+            "accommodation_budget_amount": amount,
+            "budget_amount": None,
+        }),
+        "unclear": [f for f in extraction.unclear if f != "budget_amount"],
+    })
+
+
+def amount_is_per_person(value: float, msg: Message) -> bool:
+    """Whether "each" or "per person" is said about this very amount."""
+    n = str(int(value) if float(value).is_integer() else value)
+    amounts = [re.escape(n), rf"{re.escape(f'{value / 1000:g}')} ?k"]
+    phrases = "|".join(re.escape(p) for p in PER_PERSON_PHRASES)
+
+    return bool(re.search(
+        rf"(?<![\w.])(?:{'|'.join(amounts)})(?![\w.])"
+        # up to four words, but not into the next amount or clause
+        rf"(?:(?! and\b)[^\d,.;]){{0,40}}?(?<!\w)(?:{phrases})(?!\w)",
+        msg.text,
+    ))
 
 
 # --- Room validation ---------------------------------------------------------
@@ -805,7 +888,7 @@ def recover_currency(extraction, msg: Message):
     )
 
 
-def tidy_extraction(extraction, message: str):
+def tidy_extraction(extraction, message: str, pending: str | None = None):
     # Handle explicit currency-only changes
     # even when the LLM misses the update.
 
@@ -839,6 +922,9 @@ def tidy_extraction(extraction, message: str):
             ],
         }
     )
+
+    if pending == "accommodation_budget_amount":
+        tidied = answer_accommodation(tidied, msg)
 
     return recover_currency(tidied, msg)
 

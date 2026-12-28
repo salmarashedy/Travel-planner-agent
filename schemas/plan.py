@@ -1,14 +1,14 @@
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from schemas.chat import HotelRecommendation
-from schemas.trip import TripSpec
+from schemas.trip import Interest, TripSpec
 
-PlaceType = Literal["restaurant", "mall"]
+PlaceType = Literal["restaurant", "mall", "attraction"]
 SlotTimeOfDay = Literal["morning", "lunch", "afternoon", "dinner"]
 CoordinateSource = Literal["hotel_coordinates", "hotel_name_geocode", "city_geocode"]
 
@@ -29,7 +29,11 @@ class BudgetDirectionPlaceholder(BaseModel):
 
 
 class ActivityPreferencesPlaceholder(BaseModel):
-    """Next-phase placeholder: lets the customer prioritize or exclude specific activity types."""
+    """Lets the customer prefer or exclude activity types, and limit walking.
+
+    Categories are an interest (history, food, nature, shopping, adventure, beaches) or
+    "restaurant". A relaxed pace leaves the morning free; packed is the same as balanced.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -39,8 +43,8 @@ class ActivityPreferencesPlaceholder(BaseModel):
     excluded_categories: list[str] = Field(default_factory=list)
     max_walking_meters: int | None = Field(default=None, gt=0)
     note: str = (
-        "Next phase placeholder: allows the customer to pick preferred or excluded "
-        "activity types and daily pace."
+        "Preferred and excluded activity types, the walking limit per day and a relaxed "
+        "pace are applied whenever they are given; `enabled` is not used yet."
     )
 
 
@@ -76,6 +80,8 @@ class TravelLeg(BaseModel):
     walk_time_minutes: int | None = None
     drive_distance_meters: int | None = None
     drive_time_minutes: int | None = None
+    # only given when the customer set a walking limit
+    recommended_mode: Literal["walk", "drive"] | None = None
 
 
 class AnchorHotel(BaseModel):
@@ -110,11 +116,13 @@ class PlanSlot(BaseModel):
 
 
 class DayPlan(BaseModel):
-    """One full day in the trip plan with walking & car totals plus cheapest-path placeholder."""
+    """One full day in the trip plan. Totals include the way back to the hotel, and are
+    None when any part of the way is unknown."""
 
     day: int
     date: str | None = None
     slots: list[PlanSlot] = Field(default_factory=list)
+    return_to_hotel: TravelLeg | None = None
     total_walk_distance_meters: int | None = None
     total_walk_time_minutes: int | None = None
     total_drive_distance_meters: int | None = None
@@ -128,6 +136,9 @@ class FrontendTripPlanResponse(BaseModel):
     city: str
     country: str
     num_days: int
+    # "partial" means some days have free time because too few places are nearby
+    status: Literal["ready", "partial"] = "ready"
+    warnings: list[str] = Field(default_factory=list)
     anchor_hotel: AnchorHotel
     days: list[DayPlan] = Field(default_factory=list)
     cheapest_path: CheapestPathPlaceholder = Field(default_factory=CheapestPathPlaceholder)
@@ -163,6 +174,7 @@ class PlanRequest(BaseModel):
     latitude: float | None = Field(default=None, ge=-90, le=90)
     longitude: float | None = Field(default=None, ge=-180, le=180)
     radius_meters: int = Field(default=5000, ge=500, le=30000)
+    interests: list[Interest] = Field(default_factory=list)
     budget_direction: BudgetDirectionPlaceholder = Field(default_factory=BudgetDirectionPlaceholder)
     activity_preferences: ActivityPreferencesPlaceholder = Field(
         default_factory=ActivityPreferencesPlaceholder
@@ -176,6 +188,11 @@ class PlanRequest(BaseModel):
             raise ValueError("Provide both latitude and longitude, or omit both to use hotel_name.")
         if not has_coords and not (self.hotel_name and self.hotel_name.strip()):
             raise ValueError("Provide either (latitude and longitude) or hotel_name.")
+        try:
+            if self.start_date is not None:
+                self.start_date + timedelta(days=self.num_days)
+        except OverflowError:
+            raise ValueError("start_date is too far in the future.") from None
         return self
 
 
@@ -186,7 +203,7 @@ class ChatPlanTestRequest(BaseModel):
 
     session_id: str = Field(min_length=8, max_length=100)
     message: str = Field(min_length=1, max_length=1000)
-    user_id: str | None = None
+    user_id: str | None = Field(default=None, max_length=100)
     selected_hotel_id: str | None = None
     radius_meters: int = Field(default=5000, ge=500, le=30000)
     budget_direction: BudgetDirectionPlaceholder = Field(default_factory=BudgetDirectionPlaceholder)
@@ -206,6 +223,6 @@ class ChatPlanTestResponse(BaseModel):
     status: Literal["collecting", "confirmed", "error"]
     trip_spec: TripSpec | None
     hotels: list[HotelRecommendation] = Field(default_factory=list)
-    plan_status: Literal["collecting", "ready", "unavailable"]
+    plan_status: Literal["collecting", "ready", "partial", "unavailable"]
     plan_message: str | None = None
     trip_plan: TestingTripPlan | None = None

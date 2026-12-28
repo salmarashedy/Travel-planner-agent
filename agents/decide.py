@@ -48,6 +48,11 @@ def decide(
     if room_issue and "rooms" not in rejected:
         rejected["rooms"] = room_issue
 
+    # 9,000 for hotels doesn't fit a 3,000 trip
+    budget_issue = spec.budget_issue()
+    if budget_issue and "accommodation_budget_amount" not in rejected:
+        rejected["accommodation_budget_amount"] = budget_issue
+
     needs = open_needs(spec, rejected, extraction.unclear)
     # Only request nationality once a hotel search is otherwise ready.
     if (

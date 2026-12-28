@@ -6,7 +6,9 @@ from datetime import date
 from pydantic import ValidationError
 
 from agents.grounding import (
+    PER_NIGHT_PHRASES,
     Message,
+    amount_is_per_person,
     children_left_out,
     date_mentioned,
     either_or,
@@ -167,11 +169,46 @@ def _check_currency(
         updates["budget_currency"] = next(iter(mentioned))
 
 
+def _check_accommodation_scope(
+    updates: dict,
+    msg: Message,
+    result: MergeResult
+) -> None:
+
+    amount = updates.get("accommodation_budget_amount")
+
+    if amount is None:
+        return
+
+    if msg.has(*PER_NIGHT_PHRASES):
+        updates.pop("accommodation_budget_amount")
+
+        result.rejected["accommodation_budget_amount"] = (
+            "I need the accommodation budget for the whole stay, "
+            "not for one night."
+        )
+
+        return
+
+    per_person = amount_is_per_person(amount, msg)
+    updates["accommodation_budget_scope"] = "per_person" if per_person else "total"
+
+    # "800 per person" for hotels says nothing about the trip budget
+    trip_amount = updates.get("budget_amount")
+
+    if per_person and (
+        trip_amount is None
+        or not amount_is_per_person(trip_amount, msg)
+    ):
+        updates.pop("budget_scope", None)
+
+
 def merge(
     spec: TripSpec,
     extraction: Extraction,
     message: str,
-    today: date
+    today: date,
+    pending: str | None = None
 ) -> MergeResult:
 
     result = MergeResult(spec=spec)
@@ -248,7 +285,8 @@ def merge(
             name,
             updates[name],
             msg,
-            region_kept=region_kept
+            region_kept=region_kept,
+            pending=pending
         ):
             result.dropped.append(
                 f"{name}={updates.pop(name)!r}"
@@ -264,6 +302,8 @@ def merge(
             )
 
             result.rejected["rooms"] = CHILD_AGES_NEEDED
+
+    _check_accommodation_scope(updates, msg, result)
 
     # Validate and normalize international currencies
     _check_currency(

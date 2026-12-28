@@ -1,19 +1,22 @@
 import asyncio
 import logging
-from collections import defaultdict
+import json
 from datetime import timedelta
 from decimal import Decimal
 from functools import lru_cache
 from time import monotonic
+from weakref import WeakValueDictionary
 
-from agents.graph import build_graph, run_turn
+from agents.graph import ACCOMMODATION, build_graph, note_shown_reply, run_turn
 from agents.reply import QUESTIONS, ROOMS_QUESTION, describe_rooms
+from core.cache import TTLCache
 from core.config import Settings
 from schemas.chat import ChatRequest, ChatResponse
 from schemas.country import get_country_code
 from schemas.trip import TripSpec, ALLOWED_CURRENCIES
 from services import hotel_recommendations
 from services.hotel_recommendations import (
+    HOTELS_SEARCHED,
     CitySelectionError,
     HotelSearchError,
     HotelSearchOutcome,
@@ -21,8 +24,12 @@ from services.hotel_recommendations import (
     room_occupancies,
 )
 from services.llm_client import OllamaClient
+from services.session_store import SessionStore
 
 logger = logging.getLogger(__name__)
+
+# a "thanks" after confirming shows the same offers instead of searching again
+SEARCH_CACHE_SECONDS = 10 * 60
 
 ERROR_REPLY = "Sorry, something went wrong on my side. Please try again."
 
@@ -181,194 +188,273 @@ def search_reply(outcome: HotelSearchOutcome, spec: TripSpec) -> str:
 
 
 class ChatService:
-    def __init__(self, graph) -> None:
+    def __init__(self, graph, store: SessionStore | None = None) -> None:
         self.graph = graph
+        self.store = store
 
-        # one lock per session
-        self._locks: defaultdict[str, asyncio.Lock] = defaultdict(
-            asyncio.Lock
+        # one lock per session; a lock goes away once nobody holds it
+        self._locks: WeakValueDictionary[str, asyncio.Lock] = (
+            WeakValueDictionary()
         )
 
-    async def handle(self, request: ChatRequest) -> ChatResponse:
-        async with self._locks[request.session_id]:
-            try:
-                state = await run_turn(
+        self._searches = TTLCache(ttl=SEARCH_CACHE_SECONDS, max_size=200)
+
+    async def handle(
+        self,
+        request: ChatRequest,
+        owner: str | None = None
+    ) -> ChatResponse:
+        """Answer one message. The same session ID from another owner is another chat."""
+
+        thread_id = (
+            f"{owner}:{request.session_id}"
+            if owner
+            else request.session_id
+        )
+
+        lock = self._locks.setdefault(thread_id, asyncio.Lock())
+
+        async with lock:
+            response = await self._answer(request, thread_id)
+
+            if response.status != "error":
+                await self._remember(thread_id, response)
+
+            return response
+
+    async def _remember(self, thread_id: str, response: ChatResponse) -> None:
+        spec = response.trip_spec
+
+        try:
+            state = await self.graph.aget_state(
+                {"configurable": {"thread_id": thread_id}}
+            )
+
+            # the graph already knows its own replies
+            if state.values.get("reply") != response.reply:
+                asked_budget = (
+                    spec is not None
+                    and spec.accommodation_budget_amount is None
+                )
+
+                await note_shown_reply(
                     self.graph,
-                    request.session_id,
-                    request.message,
-                    user_id=request.user_id
+                    thread_id,
+                    response.reply,
+                    pending=ACCOMMODATION if asked_budget else None
                 )
 
-            except Exception:
-                logger.exception(
-                    "chat turn failed for session %s",
-                    request.session_id
+            if self.store is not None:
+                await self.store.touch(thread_id)
+
+        except Exception:
+            # the traveller still gets the answer that is ready
+            logger.exception("could not save the last reply")
+
+    async def _search(self, search_request: dict, **filters) -> HotelSearchOutcome:
+        key = json.dumps([search_request, filters], sort_keys=True, default=str)
+        outcome = self._searches.get(key)
+
+        if outcome is None:
+            outcome = await asyncio.to_thread(
+                find_hotels,
+                search_request,
+                **filters
+            )
+            self._searches.set(key, outcome)
+
+        return outcome
+
+    async def _answer(
+        self,
+        request: ChatRequest,
+        thread_id: str
+    ) -> ChatResponse:
+        try:
+            state = await run_turn(
+                self.graph,
+                thread_id,
+                request.message,
+                user_id=request.user_id
+            )
+
+        except Exception:
+            logger.exception(
+                "chat turn failed for session %s",
+                request.session_id
+            )
+
+            return ChatResponse(
+                reply=ERROR_REPLY,
+                trip_spec=None,
+                status="error"
+            )
+
+        spec = TripSpec(**state["spec"])
+        confirmed = bool(state.get("confirmed"))
+        reply = state["reply"]
+        hotels = []
+
+        if confirmed:
+            if spec.accommodation_budget_amount is None:
+                reply = (
+                    "Trip confirmed. How much can you "
+                    "spend on accommodation?"
                 )
 
-                return ChatResponse(
-                    reply=ERROR_REPLY,
-                    trip_spec=None,
-                    status="error"
+            elif not spec.country:
+                reply = "Which country would you like to visit?"
+                confirmed = False
+
+            elif not spec.region:
+                reply = (
+                    f"Which city in {spec.country} "
+                    "would you like to stay in?"
+                )
+                confirmed = False
+
+            elif not spec.budget_currency:
+                reply = (
+                    "Which currency would you like "
+                    "to use for your budget?"
+                )
+                confirmed = False
+
+            elif spec.start_date is None:
+                reply = "When would you like to check in?"
+                confirmed = False
+
+            elif spec.num_days is None or spec.num_days < 2:
+                reply = (
+                    "Hotel searches require at least two travel "
+                    "days to include one overnight stay."
                 )
 
-            spec = TripSpec(**state["spec"])
-            confirmed = bool(state.get("confirmed"))
-            reply = state["reply"]
-            hotels = []
+            elif spec.rooms is None:
+                reply = ROOMS_NEEDED_REPLY
 
-            if confirmed:
-                if spec.accommodation_budget_amount is None:
-                    reply = (
-                        "Trip confirmed. How much can you "
-                        "spend on accommodation?"
+            elif spec.room_issue():
+                reply = (
+                    f"Trip confirmed. {spec.room_issue()} "
+                    f"{ROOMS_QUESTION}"
+                )
+
+            elif not spec.guest_nationality:
+                reply = QUESTIONS["guest_nationality"]
+                confirmed = False
+
+            else:
+                try:
+                    country_code = get_country_code(spec.country)
+
+                except ValueError:
+                    return ChatResponse(
+                        reply=(
+                            "I couldn't identify your destination "
+                            "country. Could you provide its full name?"
+                        ),
+                        trip_spec=spec,
+                        status="collecting",
+                        hotels=[],
                     )
 
-                elif not spec.country:
-                    reply = "Which country would you like to visit?"
-                    confirmed = False
+                checkout = spec.start_date + timedelta(
+                    days=spec.num_days - 1
+                )
 
-                elif not spec.region:
-                    reply = (
-                        f"Which city in {spec.country} "
-                        "would you like to stay in?"
-                    )
-                    confirmed = False
+                search_request = {
+                    "countryCode": country_code,
+                    "cityName": spec.region.strip(),
+                    "limit": HOTELS_SEARCHED,
+                    "occupancies": room_occupancies(spec.rooms),
+                    "currency": spec.budget_currency,
+                    "checkin": spec.start_date.isoformat(),
+                    "checkout": checkout.isoformat(),
+                    "roomMapping": True,
+                    "includeHotelData": True,
+                }
 
-                elif not spec.budget_currency:
-                    reply = (
-                        "Which currency would you like "
-                        "to use for your budget?"
-                    )
-                    confirmed = False
+                if spec.guest_nationality:
+                    search_request["guestNationality"] = spec.guest_nationality
 
-                elif spec.start_date is None:
-                    reply = "When would you like to check in?"
-                    confirmed = False
-
-                elif spec.num_days is None or spec.num_days < 2:
-                    reply = (
-                        "Hotel searches require at least two travel "
-                        "days to include one overnight stay."
+                try:
+                    supported = await asyncio.to_thread(
+                        get_supported_hotel_currencies
                     )
 
-                elif spec.rooms is None:
-                    reply = ROOMS_NEEDED_REPLY
-
-                elif spec.room_issue():
-                    reply = (
-                        f"Trip confirmed. {spec.room_issue()} "
-                        f"{ROOMS_QUESTION}"
-                    )
-
-                elif not spec.guest_nationality:
-                    reply = QUESTIONS["guest_nationality"]
-                    confirmed = False
-
-                else:
-                    try:
-                        country_code = get_country_code(spec.country)
-
-                    except ValueError:
+                    if spec.budget_currency not in supported:
                         return ChatResponse(
-                            reply=(
-                                "I couldn't identify your destination "
-                                "country. Could you provide its full name?"
+                            reply=unsupported_currency_reply(
+                                spec.budget_currency,
+                                spec.region,
+                                supported,
                             ),
                             trip_spec=spec,
                             status="collecting",
                             hotels=[],
                         )
 
-                    checkout = spec.start_date + timedelta(
-                        days=spec.num_days - 1
+                    outcome = await self._search(
+                        search_request,
+                        required_stars=spec.hotel_stars,
+                        min_guest_score=spec.min_review_score,
+                        budget=Decimal(
+                            str(spec.accommodation_total())
+                        ),
                     )
 
-                    search_request = {
-                        "countryCode": country_code,
-                        "cityName": spec.region.strip(),
-                        "limit": 30,
-                        "occupancies": room_occupancies(spec.rooms),
-                        "currency": spec.budget_currency,
-                        "checkin": spec.start_date.isoformat(),
-                        "checkout": checkout.isoformat(),
-                        "roomMapping": True,
-                        "includeHotelData": True,
-                    }
+                except CitySelectionError as exc:
+                    reply = str(exc)
+                    confirmed = False
 
-                    if spec.guest_nationality:
-                        search_request["guestNationality"] = spec.guest_nationality
+                except HotelSearchError as exc:
+                    logger.warning(
+                        "hotel search failed for session %s (%s): %s",
+                        request.session_id,
+                        exc.kind,
+                        exc,
+                    )
 
-                    try:
-                        supported = await asyncio.to_thread(
-                            get_supported_hotel_currencies
-                        )
+                    reply = SEARCH_FAILED_REPLIES.get(
+                        exc.kind,
+                        SEARCH_FAILED_REPLIES["provider"]
+                    )
 
-                        if spec.budget_currency not in supported:
-                            return ChatResponse(
-                                reply=unsupported_currency_reply(
-                                    spec.budget_currency,
-                                    spec.region,
-                                    supported,
-                                ),
-                                trip_spec=spec,
-                                status="collecting",
-                                hotels=[],
-                            )
+                except (
+                    OSError,
+                    RuntimeError,
+                    ValueError,
+                    KeyError,
+                    IndexError,
+                    TypeError,
+                    ArithmeticError,
+                ):
+                    logger.exception(
+                        "hotel search failed for session %s",
+                        request.session_id
+                    )
 
-                        outcome = await asyncio.to_thread(
-                            find_hotels,
-                            search_request,
-                            required_stars=spec.hotel_stars,
-                            min_guest_score=spec.min_review_score,
-                            budget=Decimal(
-                                str(spec.accommodation_budget_amount)
-                            ),
-                        )
+                    reply = SEARCH_FAILED_REPLIES["provider"]
 
-                    except CitySelectionError as exc:
-                        reply = str(exc)
-                        confirmed = False
+                else:
+                    hotels = outcome.hotels
+                    reply = search_reply(outcome, spec)
 
-                    except HotelSearchError as exc:
-                        logger.warning(
-                            "hotel search failed for session %s (%s): %s",
-                            request.session_id,
-                            exc.kind,
-                            exc,
-                        )
-
-                        reply = SEARCH_FAILED_REPLIES.get(
-                            exc.kind,
-                            SEARCH_FAILED_REPLIES["provider"]
-                        )
-
-                    except (
-                        OSError,
-                        RuntimeError,
-                        ValueError,
-                        KeyError,
-                        IndexError,
-                        TypeError,
-                        ArithmeticError,
-                    ):
-                        logger.exception(
-                            "hotel search failed for session %s",
-                            request.session_id
-                        )
-
-                        reply = SEARCH_FAILED_REPLIES["provider"]
-
-                    else:
-                        hotels = outcome.hotels
-                        reply = search_reply(outcome, spec)
-
-            return ChatResponse(
-                reply=reply,
-                trip_spec=spec,
-                status="confirmed" if confirmed else "collecting",
-                hotels=hotels,
-            )
+        return ChatResponse(
+            reply=reply,
+            trip_spec=spec,
+            status="confirmed" if confirmed else "collecting",
+            hotels=hotels,
+        )
 
 
-def build_chat_service(settings: Settings) -> ChatService:
-    return ChatService(build_graph(OllamaClient(settings)))
+def build_chat_service(
+    settings: Settings,
+    store: SessionStore | None = None
+) -> ChatService:
+    store = store or SessionStore(ttl_seconds=settings.chat_ttl_days * 24 * 3600)
+
+    return ChatService(
+        build_graph(OllamaClient(settings), checkpointer=store.saver),
+        store
+    )
