@@ -23,6 +23,8 @@ class HotelRecommendation(BaseModel):
     address: str | None = None
     latitude: float | None = None
     longitude: float | None = None
+    # what POST /bookings/quote needs; null when this stay cannot be booked here
+    offer_id: str | None = None
 
 class ChatResponse(BaseModel):
     reply: str

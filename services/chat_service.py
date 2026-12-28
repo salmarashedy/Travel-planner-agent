@@ -265,6 +265,12 @@ class ChatService:
 
         return outcome
 
+    def forget_offer(self, offer_id: str) -> None:
+        """The offer is gone, so the next "yes" has to search again."""
+        self._searches.discard_if(
+            lambda outcome: any(h.get("offer_id") == offer_id for h in outcome.hotels)
+        )
+
     async def _answer(
         self,
         request: ChatRequest,
