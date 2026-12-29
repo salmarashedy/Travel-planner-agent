@@ -5,8 +5,9 @@ import logging
 import os
 import random
 from collections.abc import Sequence
-from html import unescape
 from datetime import date, datetime, time, timedelta
+from html import unescape
+from time import monotonic
 from typing import Any
 
 import httpx
@@ -77,7 +78,7 @@ RETRY_STATUSES = {500, 502, 503, 504}
 MAX_PARALLEL_REQUESTS = 4
 CACHE_SECONDS = 24 * 3600
 SIGHTS_CACHE_SECONDS = 7 * 24 * 3600
-SIGHTS_TIMEOUT = 40.0  # seconds; 500 places took Geoapify up to 17
+SIGHTS_TIMEOUT = 40.0  # seconds; Geoapify itself stops at about 20
 MAX_PLACES = 300
 
 
@@ -458,31 +459,55 @@ class GeoapifyPlanService:
         cached = self._sights_cache.get((latitude, longitude))
         if cached is not None:
             return cached
-        data = await self._get_json(
-            PLACES_URL,
-            {
-                "categories": sights_data.CATEGORIES,
-                # no bias: it would return the nearest places instead of the city's
-                "filter": f"circle:{longitude},{latitude},{sights_data.RADIUS_METERS}",
-                "limit": sights_data.SEARCH_LIMIT,
-            },
-            timeout=max(self.timeout, SIGHTS_TIMEOUT),
-            keep=False,  # hundreds of places with all their tags; only the best are kept
+        answers = await asyncio.gather(
+            *(self._sight_features(kind, latitude, longitude) for kind in sights_data.CATEGORIES),
+            return_exceptions=True,
         )
+        failed = [answer for answer in answers if isinstance(answer, BaseException)]
+        for error in failed:
+            if not isinstance(error, PlanServiceError):
+                raise error
+        if len(failed) == len(answers):
+            raise failed[0]
+
         found = []
-        for number, feature in enumerate(data.get("features") or []):
-            props = _dict(_dict(feature).get("properties"))
-            place = _read_place(props, "attraction", f"sight_{number}")
-            if place is None:
+        for answer in answers:
+            if isinstance(answer, BaseException):
+                logger.warning("a search for famous sights failed: %s", answer)
                 continue
-            tags = _osm_tags(props)
-            place.famous = True
-            # the local name can be in a script that the traveller can't read
-            place.name = _text(tags.get("name:en")) or place.name
-            found.append((place, tags))
-        sights = rank_sights(found)
-        self._sights_cache.set((latitude, longitude), sights)
+            for feature in answer:
+                props = _dict(_dict(feature).get("properties"))
+                place = _read_place(props, "attraction", f"sight_{len(found)}")
+                if place is None:
+                    continue
+                tags = _osm_tags(props)
+                place.famous = True
+                # the local name can be in a script that the traveller can't read
+                place.name = _text(tags.get("name:en")) or place.name
+                found.append((place, tags))
+        sights = rank_sights(found, latitude, longitude)
+        if not failed:
+            self._sights_cache.set((latitude, longitude), sights)
         return sights
+
+    async def _sight_features(self, kind: str, latitude: float, longitude: float) -> list[Any]:
+        for radius in (sights_data.RADIUS_METERS, sights_data.SMALLER_RADIUS_METERS):
+            started = monotonic()
+            data = await self._get_json(
+                PLACES_URL,
+                {
+                    "categories": kind,
+                    # no bias: it would return the nearest places instead of the city's
+                    "filter": f"circle:{longitude},{latitude},{radius}",
+                    "limit": sights_data.SEARCH_LIMIT,
+                },
+                timeout=max(self.timeout, SIGHTS_TIMEOUT),
+                keep=False,  # hundreds of places with all their tags; only the best are kept
+            )
+            features = data.get("features") or []
+            if features or monotonic() - started < sights_data.CUT_OFF_SECONDS:
+                return features
+        raise PlanServiceError(f"Geoapify was too slow to find {kind} places.")
 
     async def _famous(self, anchor: AnchorHotel, notes: list[str]) -> list[PlanPlace]:
         try:

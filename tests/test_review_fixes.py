@@ -438,7 +438,7 @@ class Geo:
                     for i in range(params["waypoints"].count("|"))]
             return httpx.Response(200, json={"features": [{"properties": {"legs": legs}}]})
         kind = params["categories"]
-        if kind == FAMOUS_CATEGORIES:
+        if kind in FAMOUS_CATEGORIES and "bias" not in params:
             return httpx.Response(200, json={"features": self.sights})
         self.categories.append(kind)
         places = [] if kind in self.empty else [
