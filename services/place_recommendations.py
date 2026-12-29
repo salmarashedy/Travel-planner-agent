@@ -5,6 +5,7 @@ import logging
 import os
 import random
 from collections.abc import Sequence
+from html import unescape
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
@@ -85,6 +86,10 @@ class PlanServiceError(ApplicationError):
 
     def __init__(self, message: str, status_code: int = 503) -> None:
         super().__init__(message, status_code=status_code)
+
+
+class RequestRefused(PlanServiceError):
+    """Geoapify can't answer this request, for example because no road leads to an island."""
 
 
 def _seconds_to_minutes(seconds: float | int | None) -> int | None:
@@ -229,7 +234,8 @@ def _dict(value: Any) -> dict[str, Any]:
 
 
 def _text(value: Any) -> str | None:
-    return value.strip() or None if isinstance(value, str) else None
+    # map data holds some names in HTML, such as "9/11 Memorial &amp; Museum"
+    return unescape(value).strip() or None if isinstance(value, str) else None
 
 
 def _osm_tags(props: dict[str, Any]) -> dict[str, Any]:
@@ -322,6 +328,8 @@ class GeoapifyPlanService:
             raise PlanServiceError("Geoapify rejected GEOAPIFY_API_KEY (HTTP 401).")
         if response.status_code == 429:
             raise PlanServiceError("The Geoapify request limit was reached (HTTP 429).")
+        if response.status_code == 400:
+            raise RequestRefused(f"Geoapify returned HTTP 400 on {url}.")
         if response.status_code >= 400:
             raise PlanServiceError(
                 f"Geoapify returned HTTP {response.status_code} on {url}."
@@ -501,6 +509,12 @@ class GeoapifyPlanService:
                 ROUTING_URL,
                 {"waypoints": encoded, "mode": mode},
             )
+        except RequestRefused:
+            if leg_count == 1:
+                return [(None, None)]
+            # one stop that can't be reached shouldn't cost the whole day its travel times
+            legs = [await self._route_legs(waypoints[i:i + 2], mode) for i in range(leg_count)]
+            return [leg for [leg] in legs]
         except PlanServiceError as exc:
             logger.warning("Geoapify routing (%s) failed, leaving leg estimates empty: %s", mode, exc)
             return [(None, None)] * leg_count

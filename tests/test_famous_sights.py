@@ -70,6 +70,7 @@ async def test_a_closed_sight_waits_for_a_day_when_it_is_open():
     {"boundary": "administrative"},
     {"place": "neighbourhood"},
     {"highway": "primary"},
+    {"tourism": "hotel"},
 ])
 async def test_rivers_districts_and_streets_are_not_sights(tags):
     assert names(await plan(Geo(sights=[sight("Nile", 14, **tags)])))[0] == []
@@ -127,3 +128,27 @@ async def test_hotels_in_one_area_share_a_search():
         await service.build_plan(
             city="X", country="Y", num_days=1, latitude=latitude, longitude=2.0)
     assert searches.count(CATEGORIES) == 1
+
+
+async def test_parts_of_one_large_site_share_a_day():
+    sights = [
+        sight("Giza Pyramids", 14, 50.0),
+        sight("Great Pyramid of Giza", 13, 50.012),  # 1.3 km
+        sight("Grand Museum", 12, 50.024),
+    ]
+    assert names(await plan(Geo(sights=sights), num_days=2)) == [
+        ["Giza Pyramids", "Great Pyramid of Giza"], ["Grand Museum"]]
+
+
+async def test_an_island_only_loses_its_own_driving_times():
+    geo = Geo(sights=[sight("Statue &amp; Museum", 9, 50.0)])
+
+    def no_road(request):
+        if "50.0,60.0" in request.url.params.get("waypoints", ""):
+            return httpx.Response(400)
+        return geo(request)
+
+    slots = (await plan(no_road)).days[0].slots
+    assert slots[0].place.name == "Statue & Museum"
+    legs = [slot.travel_from_previous.drive_distance_meters for slot in slots]
+    assert legs == [None, None, 1000, 1000]
