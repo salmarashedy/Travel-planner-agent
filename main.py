@@ -10,6 +10,8 @@ from core.config import Settings, get_settings
 from core.exceptions import register_exception_handlers
 from core.logging import configure_logging
 from core.security import RateLimiter
+from services.booking_service import BookingService
+from services.booking_store import open_booking_store
 from services.chat_service import ChatService, build_chat_service
 from services.place_recommendations import GeoapifyPlanService, build_plan_service
 from services.session_store import open_sqlite_store, sqlite_path
@@ -35,12 +37,18 @@ def create_app(
             logger.warning("API_ACCESS_KEY is not set, so anyone who can reach this API can use it.")
         if not use_database:
             if chat_service is None:
-                logger.warning("DATABASE_URL is not set, so chats are lost when the app restarts.")
-            yield
+                logger.warning("DATABASE_URL is not set, so chats and bookings are lost when the app restarts.")
+            async with open_booking_store(None) as bookings:
+                app.state.booking_service = BookingService(bookings)
+                yield
             return
         ttl = settings.chat_ttl_days * 24 * 3600
-        async with open_sqlite_store(settings.database_url, ttl) as store:
+        async with (
+            open_sqlite_store(settings.database_url, ttl) as store,
+            open_booking_store(settings.database_url) as bookings,
+        ):
             app.state.chat_service = build_chat_service(settings, store)
+            app.state.booking_service = BookingService(bookings)
             yield
 
     app = FastAPI(title=settings.app_name, version=settings.app_version, lifespan=lifespan)

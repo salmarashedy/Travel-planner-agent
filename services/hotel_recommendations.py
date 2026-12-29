@@ -6,6 +6,7 @@ import time
 import unicodedata
 from difflib import get_close_matches
 from functools import lru_cache
+from http.client import HTTPException
 from time import monotonic
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -18,6 +19,7 @@ from core.cache import TTLCache
 from core.config import get_settings
 
 BASE_URL = "https://api.liteapi.travel/v3.0"
+BOOKING_URL = "https://book.liteapi.travel/v3.0"
 logger = logging.getLogger(__name__)
 
 # error codes LiteAPI documents for POST /hotels/rates
@@ -52,12 +54,16 @@ class HotelSearchError(RuntimeError):
         message: str,
         *,
         retryable: bool = False,
-        rate_limited: bool = False
+        code=None,
+        http_status: int | None = None,
+        rate_limited: bool = False,
     ) -> None:
         super().__init__(message)
         self.rate_limited = rate_limited
         self.kind = kind
         self.retryable = retryable
+        self.code = code
+        self.http_status = http_status
 
 
 def _error_kind(code, http_status: int | None = None) -> str:
@@ -76,13 +82,13 @@ def _error_body(exc: HTTPError) -> dict:
     return error if isinstance(error, dict) else {}
 
 
-def _api_key() -> str | None:
+def liteapi_key() -> str | None:
     # os.environ first, so a key exported by a script still wins over .env
     return os.environ.get("LITEAPI_KEY") or get_settings().liteapi_key
 
 
 def call_liteapi(path, body=None):
-    api_key = _api_key()
+    api_key = liteapi_key()
 
     if not api_key:
         raise HotelSearchError(
@@ -104,7 +110,21 @@ def call_liteapi(path, body=None):
             time.sleep(delay * 2 ** attempt * random.uniform(0.5, 1.5))
 
 
-def _request_liteapi(path, body, api_key: str):
+def call_booking_api(path, body=None, *, method=None, timeout=30):
+    """One call to the booking host. Never repeated here: a second one could book twice."""
+    api_key = liteapi_key()
+
+    if not api_key:
+        raise HotelSearchError("provider", "LITEAPI_KEY is missing. Set it in your .env file.")
+
+    return _request_liteapi(
+        path, body, api_key, base_url=BOOKING_URL, method=method, timeout=timeout
+    )
+
+
+def _request_liteapi(
+    path, body, api_key: str, *, base_url=BASE_URL, method=None, timeout=30
+):
     headers = {
         "Accept": "application/json",
         "X-API-Key": api_key,
@@ -114,14 +134,15 @@ def _request_liteapi(path, body, api_key: str):
         headers["Content-Type"] = "application/json"
 
     request = Request(
-        BASE_URL + path,
+        base_url + path,
         data=json.dumps(body).encode("utf-8")
         if body is not None else None,
         headers=headers,
+        method=method,
     )
 
     try:
-        with urlopen(request, timeout=30) as response:
+        with urlopen(request, timeout=timeout) as response:
             return json.load(response, parse_float=Decimal)
 
     except HTTPError as exc:
@@ -131,11 +152,13 @@ def _request_liteapi(path, body, api_key: str):
             f"LiteAPI answered HTTP {exc.code} "
             f"(code {error.get('code')}) on {path}",
             retryable=exc.code in (429, 500, 502, 503),
+            code=error.get("code"),
+            http_status=exc.code,
             rate_limited=exc.code == 429,
         ) from exc
 
     except TimeoutError as exc:
-        # already waited 30 seconds; don't make the traveller wait again
+        # already waited long enough; don't make the traveller wait again
         raise HotelSearchError(
             "timeout",
             f"LiteAPI timed out on {path}"
@@ -147,6 +170,12 @@ def _request_liteapi(path, body, api_key: str):
             "timeout" if timed_out else "provider",
             f"Could not reach LiteAPI on {path}",
             retryable=not timed_out,
+        ) from exc
+
+    except (HTTPException, ConnectionError) as exc:
+        raise HotelSearchError(
+            "provider",
+            f"LiteAPI closed the connection on {path}"
         ) from exc
 
     except ValueError as exc:
@@ -695,15 +724,19 @@ def find_hotels(
             for offer in offers
         ]
 
-        totals = [
-            check.total
-            for check in checks
+        complete = [
+            (check.total, offer.get("offerId"))
+            for check, offer in zip(checks, offers)
             if check.status == "complete"
         ]
 
-        if totals:
+        if complete:
             outcome.verified += 1
-            priced.append((hotel_id, min(totals)))
+            total, offer_id = min(complete, key=lambda item: item[0])
+            # the price shown and the offer that gets booked must belong together
+            priced.append(
+                (hotel_id, total, offer_id if isinstance(offer_id, str) and offer_id else None)
+            )
 
         elif any(
             check.status == "unverified"
@@ -727,7 +760,7 @@ def find_hotels(
             outcome.partial += 1
 
     # check the price first: it needs no extra request
-    affordable = [(hotel_id, total) for hotel_id, total in priced if total <= budget]
+    affordable = [item for item in priced if item[1] <= budget]
     ratings = _listed_ratings(rates_response)
     affordable.sort(key=lambda item: (-ratings.get(item[0], Decimal(0)), item[1]))
 
@@ -781,7 +814,7 @@ def _stars(value) -> float | None:
     return float(stars) if stars is not None and 0 < stars <= 5 else None
 
 
-def _hotel_details(hotel_id: str) -> dict:
+def hotel_details(hotel_id: str) -> dict:
     cached = _details_cache.get(hotel_id)
 
     if cached is not None:
@@ -798,10 +831,12 @@ def _hotel_details(hotel_id: str) -> dict:
     return details
 
 
-def _hotel_record(hotel_id: str, stay_total: Decimal, currency: str) -> dict | None:
+def _hotel_record(
+    hotel_id: str, stay_total: Decimal, offer_id: str | None, currency: str
+) -> dict | None:
     """One hotel ready to show, or None so a bad record never costs the other hotels."""
     try:
-        details = _hotel_details(hotel_id)
+        details = hotel_details(hotel_id)
 
     except (OSError, RuntimeError, ValueError):
         logger.warning("Could not fetch details for hotel %s", hotel_id, exc_info=True)
@@ -826,6 +861,7 @@ def _hotel_record(hotel_id: str, stay_total: Decimal, currency: str) -> dict | N
         "address": address if isinstance(address, str) else None,
         "latitude": latitude,
         "longitude": longitude,
+        "offer_id": offer_id,
     }
 
 

@@ -896,6 +896,7 @@ def test_six_adults_in_three_rooms_through_chat(ny_chat, liteapi):
             "address",
             "latitude",
             "longitude",
+            "offer_id",
         }
     ]
 

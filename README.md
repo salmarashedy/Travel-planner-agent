@@ -85,6 +85,26 @@ the reason in `warnings`, when some days could not be filled; finding nothing at
 `POST /chat/plan/test` runs chat, hotels and plan in one call. It is for development, and only
 exists with `ENABLE_TEST_ENDPOINTS=true`.
 
+## Booking API
+
+Books the hotels from `POST /chat` through LiteAPI, **in test mode only**: nothing is reserved
+and no money moves. It needs a LiteAPI sandbox key (`sand_...`). With any other key every
+booking call answers 503, because the payment method used here would charge the card on the
+LiteAPI account that owns the key.
+
+1. `POST /bookings/quote` with a hotel's `offer_id` returns today's price, rooms and
+   cancellation terms.
+2. `POST /bookings` with the `quote_id`, the total the traveller accepted, and the guest names
+   makes the booking. Sending it again returns the same booking.
+3. `GET /bookings`, `GET /bookings/{booking_id}` and `POST /bookings/{booking_id}/cancel`
+   show and cancel bookings.
+
+[docs/booking-frontend.md](docs/booking-frontend.md) has the screens, fields and errors.
+
+Bookings belong to the browser that made them, like chats, and are saved in `DATABASE_URL`
+until 30 days after check-out. Guest names and emails go to LiteAPI and are not saved here.
+The limit is `BOOKING_LIMIT_PER_MINUTE` (10) calls per IP address.
+
 ## How a message is handled
 
 ```

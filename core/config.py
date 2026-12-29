@@ -39,6 +39,9 @@ class Settings(BaseSettings):
     chat_limit_per_minute: int = Field(default=20, gt=0, validation_alias="CHAT_LIMIT_PER_MINUTE")
     plan_limit_per_minute: int = Field(default=5, gt=0, validation_alias="PLAN_LIMIT_PER_MINUTE")
     plan_limit_per_day: int = Field(default=10, gt=0, validation_alias="PLAN_LIMIT_PER_DAY")
+    booking_limit_per_minute: int = Field(
+        default=10, gt=0, validation_alias="BOOKING_LIMIT_PER_MINUTE"
+    )
     cookie_secure: bool = Field(default=False, validation_alias="COOKIE_SECURE")
     enable_test_endpoints: bool = Field(default=False, validation_alias="ENABLE_TEST_ENDPOINTS")
     log_level: str = Field(default="INFO", validation_alias="LOG_LEVEL")
