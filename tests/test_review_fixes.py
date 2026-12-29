@@ -577,6 +577,42 @@ def test_thanks_after_confirming_does_not_search_again(ny_chat, fake_llm, liteap
     assert [path for path, _ in fake.calls].count("/hotels/rates") == 1
 
 
+def confirm_ny_trip(chat):
+    for message in (NY_WITH_GUEST, "3 rooms, 2 adults each"):
+        send(chat, message)
+    return send(chat, "yes")
+
+
+def test_a_wrong_no_availability_is_checked_again(ny_chat, liteapi, monkeypatch):
+    fake = liteapi(*three_room_hotels())
+    good, answers = fake.rates_response, [{"error": {"code": 2001}}]
+
+    def flaky(path, body=None):
+        fake.rates_response = answers.pop() if path == "/hotels/rates" and answers else good
+        return fake(path, body)
+
+    monkeypatch.setattr(hotel_api, "call_liteapi", flaky)
+    assert len(confirm_ny_trip(ny_chat)["hotels"]) == 1
+
+
+def test_no_availability_is_not_remembered(ny_chat, liteapi):
+    fake = liteapi(*three_room_hotels())
+    good, fake.rates_response = fake.rates_response, {"error": {"code": 2001}}
+    body = confirm_ny_trip(ny_chat)
+    assert body["hotels"] == [] and "no hotels with availability" in body["reply"]
+    fake.rates_response = good
+    assert len(send(ny_chat, "yes")["hotels"]) == 1
+
+
+def test_hotels_without_details_are_mentioned_and_tried_again(ny_chat, liteapi):
+    fake = liteapi(hotel_list("h1", "h2"), {"h1": details("One"), "h2": None})
+    body = confirm_ny_trip(ny_chat)
+    assert len(body["hotels"]) == 1
+    assert "1 more hotel(s) fit your budget, but I couldn't load their details." in body["reply"]
+    fake.details["h2"] = details("Two")
+    assert len(send(ny_chat, "yes")["hotels"]) == 2
+
+
 def test_cache_expires_and_stays_small():
     now = [0.0]
     cache = TTLCache(ttl=10, max_size=2, clock=lambda: now[0])

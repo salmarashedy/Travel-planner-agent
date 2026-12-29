@@ -4,6 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from agents.graph import build_graph
+import services.chat_service as chat_module
 import services.hotel_recommendations as hotel_api
 import services.place_recommendations as places_api
 from core.config import Settings, get_settings
@@ -23,6 +24,8 @@ def isolated(monkeypatch):
     get_settings.cache_clear()
     hotel_api._details_cache.clear()
     monkeypatch.setattr(hotel_api, "RETRY_DELAY", 0)
+    monkeypatch.setattr(hotel_api, "RATE_LIMIT_DELAY", 0)
+    monkeypatch.setattr(chat_module, "EMPTY_SEARCH_DELAY", 0)
     monkeypatch.setattr(places_api, "RETRY_DELAY", 0)
     yield
     get_settings.cache_clear()

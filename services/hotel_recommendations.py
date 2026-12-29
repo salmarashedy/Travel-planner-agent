@@ -31,12 +31,13 @@ CENT = Decimal("0.01")
 
 MAX_ATTEMPTS = 3
 RETRY_DELAY = 0.3  # seconds, doubled each time
+RATE_LIMIT_DELAY = 1.0  # the same, after HTTP 429
 
 # LiteAPI's own default; `limit` caps the hotels it looks at, not the ones available
 HOTELS_SEARCHED = 200
 # one details request each, so only the most promising affordable hotels get one
 MAX_DETAIL_LOOKUPS = 40
-DETAIL_WORKERS = 8
+DETAIL_WORKERS = 4  # LiteAPI answers 429 when asked too fast
 
 # names, stars and addresses hardly change; prices are never cached here
 _details_cache = TTLCache(ttl=24 * 3600, max_size=2000)
@@ -45,8 +46,16 @@ _details_cache = TTLCache(ttl=24 * 3600, max_size=2000)
 class HotelSearchError(RuntimeError):
     """The provider failed, so there is nothing to recommend."""
 
-    def __init__(self, kind: str, message: str, *, retryable: bool = False) -> None:
+    def __init__(
+        self,
+        kind: str,
+        message: str,
+        *,
+        retryable: bool = False,
+        rate_limited: bool = False
+    ) -> None:
         super().__init__(message)
+        self.rate_limited = rate_limited
         self.kind = kind
         self.retryable = retryable
 
@@ -91,7 +100,8 @@ def call_liteapi(path, body=None):
                 raise
 
             logger.info("retrying LiteAPI %s: %s", path, exc)
-            time.sleep(RETRY_DELAY * 2 ** attempt * random.uniform(0.5, 1.5))
+            delay = RATE_LIMIT_DELAY if exc.rate_limited else RETRY_DELAY
+            time.sleep(delay * 2 ** attempt * random.uniform(0.5, 1.5))
 
 
 def _request_liteapi(path, body, api_key: str):
@@ -121,6 +131,7 @@ def _request_liteapi(path, body, api_key: str):
             f"LiteAPI answered HTTP {exc.code} "
             f"(code {error.get('code')}) on {path}",
             retryable=exc.code in (429, 500, 502, 503),
+            rate_limited=exc.code == 429,
         ) from exc
 
     except TimeoutError as exc:
@@ -350,6 +361,7 @@ class HotelSearchOutcome:
     verified: int = 0
     unverified: int = 0
     partial: int = 0
+    missing_details: int = 0  # affordable, but the details request failed
 
     @property
     def no_availability(self) -> bool:
@@ -733,6 +745,8 @@ def find_hotels(
         with ThreadPoolExecutor(max_workers=DETAIL_WORKERS) as pool:
             found = pool.map(lambda item: _hotel_record(*item, currency), affordable)
             hotels = [hotel for hotel in found if hotel is not None]
+
+        outcome.missing_details = len(affordable) - len(hotels)
 
         if not hotels:
             raise HotelSearchError(
