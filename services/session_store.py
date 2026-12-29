@@ -1,4 +1,6 @@
+import asyncio
 import logging
+import random
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -14,6 +16,7 @@ logger = logging.getLogger(__name__)
 
 SQLITE_PREFIX = "sqlite:///"
 PURGE_EVERY = 3600  # seconds
+SETUP_ATTEMPTS = 30
 
 
 def sqlite_path(database_url: str) -> str:
@@ -79,6 +82,25 @@ class SessionStore:
         return len(old)
 
 
+async def _create_tables(saver: AsyncSqliteSaver, conn: aiosqlite.Connection) -> None:
+    # switching a new file to WAL ignores busy_timeout, so server processes that
+    # start together can get "database is locked" here
+    for attempt in range(SETUP_ATTEMPTS):
+        try:
+            await saver.setup()
+            await conn.execute(
+                "CREATE TABLE IF NOT EXISTS chat_sessions "
+                "(thread_id TEXT PRIMARY KEY, last_used REAL NOT NULL)"
+            )
+            await conn.commit()
+            return
+        except aiosqlite.OperationalError as exc:
+            if "locked" not in str(exc) or attempt == SETUP_ATTEMPTS - 1:
+                raise
+            await conn.rollback()
+            await asyncio.sleep(random.uniform(0.05, 0.2))
+
+
 @asynccontextmanager
 async def open_sqlite_store(database_url: str, ttl_seconds: float) -> AsyncIterator[SessionStore]:
     path = sqlite_path(database_url)
@@ -88,10 +110,5 @@ async def open_sqlite_store(database_url: str, ttl_seconds: float) -> AsyncItera
         await conn.execute("PRAGMA busy_timeout = 5000")
         # chats are plain data, so never rebuild other Python objects from the file
         saver = AsyncSqliteSaver(conn, serde=JsonPlusSerializer(allowed_msgpack_modules=None))
-        await saver.setup()
-        await conn.execute(
-            "CREATE TABLE IF NOT EXISTS chat_sessions "
-            "(thread_id TEXT PRIMARY KEY, last_used REAL NOT NULL)"
-        )
-        await conn.commit()
+        await _create_tables(saver, conn)
         yield SessionStore(saver, conn, ttl_seconds)

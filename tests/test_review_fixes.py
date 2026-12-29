@@ -2,6 +2,7 @@
 
 import io
 import logging
+import sqlite3
 from datetime import date, datetime
 from decimal import Decimal
 from urllib.error import HTTPError
@@ -9,6 +10,7 @@ from urllib.error import HTTPError
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 import services.hotel_recommendations as hotel_api
 from agents.graph import build_graph
@@ -376,6 +378,21 @@ async def test_old_chats_are_deleted(tmp_path, database):
         await check(SessionStore(ttl_seconds=60))
 
 
+async def test_a_locked_new_file_is_tried_again(tmp_path, monkeypatch):
+    real_setup, tries = AsyncSqliteSaver.setup, []
+
+    async def setup(self):
+        tries.append(1)
+        if len(tries) < 3:
+            raise sqlite3.OperationalError("database is locked")
+        await real_setup(self)
+
+    monkeypatch.setattr(AsyncSqliteSaver, "setup", setup)
+    async with open_sqlite_store(f"sqlite:///{tmp_path}/chats.db", 60) as store:
+        await store.touch("a")
+    assert len(tries) >= 3
+
+
 def test_unsupported_database_is_refused_without_showing_the_password():
     with pytest.raises(ValueError) as error:
         create_app(settings=Settings(DATABASE_URL="postgresql://me:hunter2@db/travel"))
@@ -558,6 +575,42 @@ def test_thanks_after_confirming_does_not_search_again(ny_chat, fake_llm, liteap
     again = send(ny_chat, "thanks")
     assert again["hotels"] == first["hotels"] != []
     assert [path for path, _ in fake.calls].count("/hotels/rates") == 1
+
+
+def confirm_ny_trip(chat):
+    for message in (NY_WITH_GUEST, "3 rooms, 2 adults each"):
+        send(chat, message)
+    return send(chat, "yes")
+
+
+def test_a_wrong_no_availability_is_checked_again(ny_chat, liteapi, monkeypatch):
+    fake = liteapi(*three_room_hotels())
+    good, answers = fake.rates_response, [{"error": {"code": 2001}}]
+
+    def flaky(path, body=None):
+        fake.rates_response = answers.pop() if path == "/hotels/rates" and answers else good
+        return fake(path, body)
+
+    monkeypatch.setattr(hotel_api, "call_liteapi", flaky)
+    assert len(confirm_ny_trip(ny_chat)["hotels"]) == 1
+
+
+def test_no_availability_is_not_remembered(ny_chat, liteapi):
+    fake = liteapi(*three_room_hotels())
+    good, fake.rates_response = fake.rates_response, {"error": {"code": 2001}}
+    body = confirm_ny_trip(ny_chat)
+    assert body["hotels"] == [] and "no hotels with availability" in body["reply"]
+    fake.rates_response = good
+    assert len(send(ny_chat, "yes")["hotels"]) == 1
+
+
+def test_hotels_without_details_are_mentioned_and_tried_again(ny_chat, liteapi):
+    fake = liteapi(hotel_list("h1", "h2"), {"h1": details("One"), "h2": None})
+    body = confirm_ny_trip(ny_chat)
+    assert len(body["hotels"]) == 1
+    assert "1 more hotel(s) fit your budget, but I couldn't load their details." in body["reply"]
+    fake.details["h2"] = details("Two")
+    assert len(send(ny_chat, "yes")["hotels"]) == 2
 
 
 def test_cache_expires_and_stays_small():

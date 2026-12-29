@@ -31,6 +31,9 @@ logger = logging.getLogger(__name__)
 # a "thanks" after confirming shows the same offers instead of searching again
 SEARCH_CACHE_SECONDS = 10 * 60
 
+# LiteAPI sometimes says "no availability" by mistake, so ask once more
+EMPTY_SEARCH_DELAY = 1.0  # seconds
+
 ERROR_REPLY = "Sorry, something went wrong on my side. Please try again."
 
 ROOMS_NEEDED_REPLY = (
@@ -160,6 +163,12 @@ def search_reply(outcome: HotelSearchOutcome, spec: TripSpec) -> str:
         else ""
     )
 
+    if outcome.missing_details:
+        left_out += (
+            f" {outcome.missing_details} more hotel(s) fit your budget, "
+            "but I couldn't load their details."
+        )
+
     if outcome.hotels:
         return (
             f"Trip confirmed. I found {len(outcome.hotels)} matching hotel offer(s). "
@@ -261,7 +270,19 @@ class ChatService:
                 search_request,
                 **filters
             )
-            self._searches.set(key, outcome)
+
+            if outcome.no_availability:
+                logger.info("no availability; searching once more")
+                await asyncio.sleep(EMPTY_SEARCH_DELAY)
+                outcome = await asyncio.to_thread(
+                    find_hotels,
+                    search_request,
+                    **filters
+                )
+
+            # an empty or incomplete answer may be better next time
+            if not outcome.no_availability and not outcome.missing_details:
+                self._searches.set(key, outcome)
 
         return outcome
 
