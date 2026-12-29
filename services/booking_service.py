@@ -229,8 +229,8 @@ class BookingService:
             logger.warning("prebook failed: %s", exc)
             raise BookingError(PROVIDER_DOWN, 502) from exc
 
-        if response.get("sandbox") is False or data.get("sandbox") is False:
-            logger.error("booking refused: LiteAPI says this prebook is not a test")
+        if response.get("sandbox") is not True:
+            logger.error("booking refused: LiteAPI does not mark this prebook as a test")
             raise BookingError("Booking only works in LiteAPI's test mode.", 503)
 
         prebook_id = _text(data.get("prebookId"))

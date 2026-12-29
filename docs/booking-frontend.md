@@ -54,7 +54,9 @@ interface Quote extends Stay {
 }
 ```
 
-Show the total and cancellation rules. If `total` differs from the hotel's `stay_total`, show
+Show the total and cancellation rules. When `refundable` is `false`, say "Non-refundable" clearly
+before the traveller books: `cancellation_rules` can then be empty, but cancelling costs the full
+`pay_now`. If `total` differs from the hotel's `stay_total`, show
 both prices. If `terms_changed` is true, say that the meals or cancellation terms changed. The
 traveller must agree before going on.
 

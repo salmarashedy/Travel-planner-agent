@@ -174,8 +174,9 @@ def test_only_a_sandbox_key_can_book(web, server, monkeypatch, key):
     assert server.sent == []
 
 
-def test_a_prebook_that_is_not_a_test_is_refused(web, server):
-    server.prebook["sandbox"] = False
+@pytest.mark.parametrize("sandbox", [False, None])
+def test_a_prebook_not_marked_as_a_test_is_refused(web, server, sandbox):
+    server.prebook["sandbox"] = sandbox
     assert web.post("/bookings/quote", json={"offer_id": "o"}).status_code == 503
 
 
