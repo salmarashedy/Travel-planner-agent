@@ -29,6 +29,9 @@ mlruns/
 mlartifacts/
 mlflow.db
 
+# Saved chats
+chats.db*
+
 # IDE and OS
 .vscode/
 .idea/

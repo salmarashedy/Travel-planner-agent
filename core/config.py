@@ -25,12 +25,22 @@ class Settings(BaseSettings):
     ollama_seed: int = Field(default=42, validation_alias="OLLAMA_SEED")
     ollama_num_ctx: int = Field(default=8192, gt=0, validation_alias="OLLAMA_NUM_CTX")
     database_url: str | None = Field(default=None, validation_alias="DATABASE_URL")
+    # chats unused for this long are deleted
+    chat_ttl_days: int = Field(default=30, gt=0, validation_alias="CHAT_TTL_DAYS")
+    liteapi_key: str | None = Field(default=None, validation_alias="LITEAPI_KEY")
     geoapify_api_key: str | None = Field(default=None, validation_alias="GEOAPIFY_API_KEY")
     geoapify_timeout: float = Field(default=20.0, gt=0, validation_alias="GEOAPIFY_TIMEOUT")
     mlflow_tracking_uri: str = Field(
         # MLflow 3 refuses a plain ./mlruns folder
         default="sqlite:///mlflow.db", validation_alias="MLFLOW_TRACKING_URI"
     )
+    # when set, every endpoint except /health needs it in the X-API-Key header
+    api_access_key: str | None = Field(default=None, validation_alias="API_ACCESS_KEY")
+    chat_limit_per_minute: int = Field(default=20, gt=0, validation_alias="CHAT_LIMIT_PER_MINUTE")
+    plan_limit_per_minute: int = Field(default=5, gt=0, validation_alias="PLAN_LIMIT_PER_MINUTE")
+    plan_limit_per_day: int = Field(default=10, gt=0, validation_alias="PLAN_LIMIT_PER_DAY")
+    cookie_secure: bool = Field(default=False, validation_alias="COOKIE_SECURE")
+    enable_test_endpoints: bool = Field(default=False, validation_alias="ENABLE_TEST_ENDPOINTS")
     log_level: str = Field(default="INFO", validation_alias="LOG_LEVEL")
 
 

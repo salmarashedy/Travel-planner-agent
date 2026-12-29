@@ -14,9 +14,10 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+          cache-dependency-path: requirements.lock
 
       - name: Install dependencies
-        run: python -m pip install -r requirements.txt
+        run: python -m pip install --require-hashes -r requirements.lock
 
       # The tests use a fake model, so no Ollama is needed here.
       # Real-model tests are marked "llm" and skipped by default.

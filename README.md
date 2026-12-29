@@ -9,8 +9,8 @@ people...), and asks for a final "yes" before handing the trip on.
 ```bash
 python -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
-python -m pip install -r requirements.txt
-cp .env.example .env
+python -m pip install --require-hashes -r requirements.lock
+cp .env.example .env               # then fill in LITEAPI_KEY and GEOAPIFY_API_KEY
 uvicorn main:app --reload
 ```
 
@@ -23,6 +23,26 @@ ollama pull qwen3:4b-thinking-2507-q4_K_M
 ```
 
 The app and `/health` start fine without Ollama; only chat replies need it.
+`/health/ready` says whether Ollama has the model and both API keys are set.
+
+`requirements.txt` lists what we need, and `requirements.lock` the exact versions
+that are installed. After changing the first, update the second with
+`uv pip compile requirements.txt --universal --python-version 3.12 --generate-hashes -o requirements.lock`
+(add `--upgrade` to move to newer versions).
+
+## Before it goes public
+
+- **Access:** set `API_ACCESS_KEY`, and every call except `/health` and `/health/ready`
+  needs the same value in an `X-API-Key` header. It is one shared key, not user accounts,
+  and a web page can't keep it secret, so let the server that hosts the page add the header.
+- **Limits:** each IP address gets 20 chat messages a minute, and 5 plans a minute and 10
+  a day (`CHAT_LIMIT_PER_MINUTE`, `PLAN_LIMIT_PER_MINUTE`, `PLAN_LIMIT_PER_DAY`). They are
+  counted per server process. Behind a proxy, start uvicorn with `--proxy-headers` and
+  `--forwarded-allow-ips`, or all visitors share one limit.
+- **HTTPS:** set `COOKIE_SECURE=true`.
+- **Saved chats:** `DATABASE_URL=sqlite:///chats.db` keeps chats across restarts and shares
+  them between processes on one machine. Several machines would need another database.
+  Chats unused for `CHAT_TTL_DAYS` (30) are deleted.
 
 ## Chat API
 
@@ -42,7 +62,28 @@ The app and `/health` start fine without Ollama; only chat replies need it.
 
 `status` is `collecting` while the form is being filled, `confirmed` once the
 traveller says yes to the summary, and `error` (with `trip_spec: null`) if
-something unexpected went wrong. Each `session_id` is its own chat.
+something unexpected went wrong.
+
+Each `session_id` is its own chat, and it belongs to the browser that started it: the first
+reply sets a `travel_client` cookie, and the same `session_id` without that cookie starts an
+empty chat. Browsers handle this on their own; with curl, use `-c cookies.txt -b cookies.txt`.
+
+Hotel search works for any city and currency that LiteAPI supports. The accommodation budget
+is for the whole stay, and "per person" amounts are multiplied by the group size.
+
+## Daily plan API
+
+`POST /plan` with a city, country, `num_days` (up to 14) and either the hotel's coordinates or
+its name. Optional: `start_date` (skips places that are closed at that time), `interests`, and
+`activity_preferences` with `preferred_categories`, `excluded_categories`, `max_walking_meters`
+per day and `pace: "relaxed"` (free mornings).
+
+Each day alternates activities and restaurants, with walking and driving times that include the
+way back to the hotel. Without interests, the activities are malls. `status` is `partial`, with
+the reason in `warnings`, when some days could not be filled; finding nothing at all is a 404.
+
+`POST /chat/plan/test` runs chat, hotels and plan in one call. It is for development, and only
+exists with `ENABLE_TEST_ENDPOINTS=true`.
 
 ## How a message is handled
 
@@ -56,7 +97,7 @@ extract --(model failed)--> fail
 - `agents/merge.py` + `agents/grounding.py` - Python checks each value is really in the message and valid, then saves it.
 - `agents/decide.py` - Python picks the next move: ask, clarify, show the summary, or confirm.
 - `agents/reply.py` - the reply, from fixed templates.
-- `agents/graph.py` - LangGraph wiring; chats are saved per session (in memory for now).
+- `agents/graph.py` - LangGraph wiring; chats are saved per session (see `services/session_store.py`).
 
 The prompt is in `agents/prompts/` so it can be improved without touching code.
 

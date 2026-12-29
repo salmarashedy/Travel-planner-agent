@@ -2,6 +2,7 @@ import logging
 
 from fastapi import APIRouter, Depends, Request
 
+from core.security import chat_owner, limit_chat, limit_plan, require_access_key
 from schemas.chat import ChatRequest
 from schemas.plan import (
     ChatPlanTestRequest,
@@ -14,7 +15,9 @@ from services.place_recommendations import GeoapifyPlanService, PlanServiceError
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_access_key), Depends(limit_plan)])
+# left out of the app unless ENABLE_TEST_ENDPOINTS is on
+test_router = APIRouter(dependencies=[Depends(require_access_key), Depends(limit_chat)])
 
 
 def get_chat_service(request: Request) -> ChatService:
@@ -25,7 +28,7 @@ def get_plan_service(request: Request) -> GeoapifyPlanService:
     return request.app.state.plan_service
 
 
-@router.post(
+@test_router.post(
     "/chat/plan/test",
     response_model=ChatPlanTestResponse,
     tags=["plan-testing"],
@@ -40,6 +43,7 @@ def get_plan_service(request: Request) -> GeoapifyPlanService:
 )
 async def chat_plan_test(
     body: ChatPlanTestRequest,
+    owner: str = Depends(chat_owner),
     chat_service: ChatService = Depends(get_chat_service),
     plan_service: GeoapifyPlanService = Depends(get_plan_service),
 ) -> ChatPlanTestResponse:
@@ -48,7 +52,8 @@ async def chat_plan_test(
             session_id=body.session_id,
             message=body.message,
             user_id=body.user_id,
-        )
+        ),
+        owner=owner,
     )
 
     if chat_result.status != "confirmed" or chat_result.trip_spec is None:
@@ -92,6 +97,7 @@ async def chat_plan_test(
             latitude=chosen_hotel.latitude,
             longitude=chosen_hotel.longitude,
             radius_meters=body.radius_meters,
+            interests=spec.interests,
             budget_direction=body.budget_direction,
             activity_preferences=body.activity_preferences,
         )
@@ -112,8 +118,8 @@ async def chat_plan_test(
         status=chat_result.status,
         trip_spec=chat_result.trip_spec,
         hotels=chat_result.hotels,
-        plan_status="ready",
-        plan_message=None,
+        plan_status=plan.status,
+        plan_message=" ".join(plan.warnings) or None,
         trip_plan=plan,
     )
 
@@ -122,11 +128,12 @@ async def chat_plan_test(
     "/plan",
     response_model=FrontendTripPlanResponse,
     tags=["plan"],
-    summary="Frontend endpoint: clean daily plan only (restaurants & malls)",
+    summary="Frontend endpoint: clean daily plan only",
     description=(
         "Clean, frontend-ready endpoint returning ONLY the day-by-day plan with "
-        "restaurants and malls, walking & car travel times between every stop, and "
-        "next-phase placeholders. Counts on latitude/longitude directly; falls back "
+        "restaurants and activities that match the interests (malls when none are given), "
+        "walking & car travel times between every stop and back to the hotel, and "
+        "next-phase placeholders. `status` is partial when some days could not be filled. Counts on latitude/longitude directly; falls back "
         "to geocoding hotel_name if coordinates are omitted."
     ),
 )
@@ -144,6 +151,7 @@ async def create_plan(
         latitude=body.latitude,
         longitude=body.longitude,
         radius_meters=body.radius_meters,
+        interests=body.interests,
         budget_direction=body.budget_direction,
         activity_preferences=body.activity_preferences,
     )
