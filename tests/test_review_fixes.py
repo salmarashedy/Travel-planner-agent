@@ -2,6 +2,7 @@
 
 import io
 import logging
+import sqlite3
 from datetime import date, datetime
 from decimal import Decimal
 from urllib.error import HTTPError
@@ -9,6 +10,7 @@ from urllib.error import HTTPError
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 import services.hotel_recommendations as hotel_api
 from agents.graph import build_graph
@@ -374,6 +376,21 @@ async def test_old_chats_are_deleted(tmp_path, database):
             await check(store)
     else:
         await check(SessionStore(ttl_seconds=60))
+
+
+async def test_a_locked_new_file_is_tried_again(tmp_path, monkeypatch):
+    real_setup, tries = AsyncSqliteSaver.setup, []
+
+    async def setup(self):
+        tries.append(1)
+        if len(tries) < 3:
+            raise sqlite3.OperationalError("database is locked")
+        await real_setup(self)
+
+    monkeypatch.setattr(AsyncSqliteSaver, "setup", setup)
+    async with open_sqlite_store(f"sqlite:///{tmp_path}/chats.db", 60) as store:
+        await store.touch("a")
+    assert len(tries) >= 3
 
 
 def test_unsupported_database_is_refused_without_showing_the_password():
