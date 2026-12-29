@@ -1,117 +1,129 @@
+from datetime import date
+
 import httpx
 import pytest
 
-import services.famous_sights as sights_api
 from schemas.plan import ActivityPreferencesPlaceholder
-from services.famous_sights import FamousSights, FamousSightsError
+from services.famous_sights import CATEGORIES
 from services.place_recommendations import GeoapifyPlanService
 from tests.test_review_fixes import Geo
 
-
-def row(number, name, latitude=50.0, longitude=60.0):
-    return {
-        "place": {"value": f"http://www.wikidata.org/entity/Q{number}"},
-        "name": {"value": name},
-        "links": {"value": "100"},
-        "location": {"value": f"Point({longitude} {latitude})"},
-    }
+LANGUAGES = ["ar", "de", "es", "fr", "hi", "it", "ja", "ko", "nl", "pl", "pt", "ru", "sv", "tr"]
 
 
-class Wikidata:
-    def __init__(self, *rows, status=200, failures=0):
-        self.rows, self.status, self.failures, self.requests = rows, status, failures, []
-
-    def __call__(self, request):
-        self.requests.append(request)
-        if self.failures:
-            self.failures -= 1
-            return httpx.Response(502)
-        return httpx.Response(self.status, json={"results": {"bindings": list(self.rows)}})
-
-    def sights(self):
-        client = httpx.AsyncClient(transport=httpx.MockTransport(self))
-        return FamousSights("test-agent", client=client)
+def sight(name, fame, latitude=50.0, place_id=None, hours=None, **tags):
+    translations = {f"name:{language}": name for language in LANGUAGES[:fame]}
+    return {"properties": {
+        "place_id": place_id or name, "name": name, "lat": latitude, "lon": 60.0,
+        "opening_hours": hours, "datasource": {"raw": {**translations, **tags}},
+    }}
 
 
-@pytest.fixture(autouse=True)
-def no_waiting(monkeypatch):
-    monkeypatch.setattr(sights_api, "RETRY_DELAY", 0)
+ROME = [
+    sight("Small church", 1, 50.1),
+    sight("Castle", 9, 50.2),
+    sight("Colosseum", 14, 50.3),
+    sight("Basilica", 13, 50.4),
+    sight("Chapel", 12, 50.401),
+    sight("Square", 8, 50.402),
+]
 
 
-async def plan(wikidata, geo=None, **options):
-    service = GeoapifyPlanService(
-        "key",
-        client=httpx.AsyncClient(transport=httpx.MockTransport(geo or Geo())),
-        famous_sights=wikidata.sights(),
-    )
-    request = {"city": "X", "country": "Y", "num_days": 2, "latitude": 1.0, "longitude": 2.0}
-    return await service.build_plan(**{**request, **options})
+async def plan(geo, **options):
+    client = httpx.AsyncClient(transport=httpx.MockTransport(geo))
+    request = {"city": "X", "country": "Y", "num_days": 3, "latitude": 1.0, "longitude": 2.0}
+    return await GeoapifyPlanService("key", client=client).build_plan(**{**request, **options})
 
 
-def names(day):
-    return [slot.place.name for slot in day.slots if slot.place.famous]
+def names(result):
+    return [[s.place.name for s in day.slots if s.place.famous] for day in result.days]
 
 
-async def test_each_day_starts_with_a_famous_sight():
-    result = await plan(Wikidata(row(1, "Colosseum"), row(2, "Pantheon"), row(3, "Forum")))
-    assert [names(day) for day in result.days] == [["Colosseum"], ["Pantheon"]]
-    assert [s.time_of_day for s in result.days[0].slots if s.place.famous] == ["morning"]
+async def test_days_start_with_the_most_famous_sights_and_neighbours_share_a_day():
+    result = await plan(Geo(sights=ROME))
+    assert names(result) == [["Colosseum"], ["Basilica", "Chapel"], ["Castle"]]
+    assert result.days[0].slots[0].time_of_day == "morning"
     assert all(len(day.slots) == 4 for day in result.days)
-    assert result.status == "ready"
+    assert result.warnings == [] and "famous sights" in result.places_scope
+
+
+async def test_a_visited_area_is_used_again_only_when_nothing_else_is_left():
+    result = await plan(Geo(sights=ROME), num_days=5)
+    assert names(result) == [["Colosseum"], ["Basilica", "Chapel"], ["Castle"], ["Square"], []]
+    assert len(result.days[4].slots) == 4
 
 
 async def test_a_relaxed_day_still_has_its_sight():
     relaxed = ActivityPreferencesPlaceholder(pace="relaxed")
-    result = await plan(Wikidata(row(1, "Colosseum")), activity_preferences=relaxed)
-    assert names(result.days[0]) == ["Colosseum"]
+    assert names(await plan(Geo(sights=ROME), activity_preferences=relaxed))[0] == ["Colosseum"]
 
 
-async def test_other_activities_fill_in_when_sights_run_out():
-    result = await plan(Wikidata(row(1, "Colosseum")))
-    assert names(result.days[1]) == []
-    assert len(result.days[1].slots) == 4
+async def test_a_closed_sight_waits_for_a_day_when_it_is_open():
+    sights = [sight("Museum", 9, 50.1, hours="Tu-Su 09:00-18:00"), sight("Tower", 8, 50.3)]
+    result = await plan(Geo(sights=sights), num_days=2, start_date=date(2027, 6, 7))  # a Monday
+    assert names(result) == [["Tower"], ["Museum"]]
 
 
-@pytest.mark.parametrize("word", ["famous sights", "Landmarks", "history"])
-async def test_sights_can_be_excluded(word):
-    wikidata = Wikidata(row(1, "Colosseum"))
-    excluded = ActivityPreferencesPlaceholder(excluded_categories=[word])
-    result = await plan(wikidata, activity_preferences=excluded)
-    assert names(result.days[0]) == [] and wikidata.requests == []
-    assert result.warnings == []
+@pytest.mark.parametrize("tags", [
+    {"waterway": "river"},
+    {"natural": "water"},
+    {"boundary": "administrative"},
+    {"place": "neighbourhood"},
+    {"highway": "primary"},
+])
+async def test_rivers_districts_and_streets_are_not_sights(tags):
+    assert names(await plan(Geo(sights=[sight("Nile", 14, **tags)])))[0] == []
 
 
-async def test_sights_can_be_turned_off():
-    wikidata = Wikidata(row(1, "Colosseum"))
-    await plan(wikidata, famous_sights=False)
-    assert wikidata.requests == []
+async def test_the_same_sight_is_listed_once_and_in_english():
+    tags = {"wikidata": "Q1", "name:en": "Egyptian Museum"}
+    sights = [sight("المتحف", 9, place_id="a", **tags), sight("المتحف ٢", 8, place_id="b", **tags)]
+    assert names(await plan(Geo(sights=sights))) == [["Egyptian Museum"], [], []]
 
 
-async def test_the_same_place_is_not_visited_twice():
-    # Geo puts all its places at 1, 2
-    result = await plan(Wikidata(row(1, "Colosseum", 1.0005, 2.0)), interests=["history"])
+async def test_a_famous_sight_does_not_come_back_as_an_activity():
+    # Geo puts its places at 1, 2
+    famous = sight("Colosseum", 9, 1.0)
+    famous["properties"]["lon"] = 2.0
+    result = await plan(Geo(sights=[famous]), interests=["history"])
     outings = [s.place.name for day in result.days for s in day.slots if s.type == "attraction"]
     assert outings == ["Colosseum"]
 
 
-async def test_the_plan_goes_on_without_wikidata():
-    result = await plan(Wikidata(status=429))
+@pytest.mark.parametrize("options", [
+    {"famous_sights": False},
+    *({"activity_preferences": ActivityPreferencesPlaceholder(excluded_categories=[word])}
+      for word in ("famous sights", "Landmarks", "history")),
+])
+async def test_sights_can_be_left_out(options):
+    result = await plan(Geo(sights=ROME), **options)
+    assert names(result) == [[], [], []] and result.warnings == []
+
+
+async def test_the_plan_goes_on_when_the_search_for_sights_fails():
+    geo = Geo()
+
+    def broken(request):
+        if request.url.params.get("categories") == CATEGORIES:
+            raise httpx.ReadTimeout("slow")
+        return geo(request)
+
+    result = await plan(broken)
     assert len(result.days[0].slots) == 4
     assert "couldn't be loaded" in result.warnings[0]
 
 
-async def test_wikidata_is_retried_cached_and_told_who_asks():
-    wikidata = Wikidata(row(1, "A"), row(1, "A"), {"place": {}}, failures=1)
-    sights = wikidata.sights()
-    assert [s.name for s in await sights.near(41.9001, 12.5)] == ["A"]
-    await sights.near(41.9002, 12.5)  # the same area
-    assert len(wikidata.requests) == 2
-    assert wikidata.requests[0].headers["user-agent"] == "test-agent"
-    assert "Point(12.5 41.9)" in wikidata.requests[0].url.params["query"]
+async def test_hotels_in_one_area_share_a_search():
+    searches = []
+    geo = Geo(sights=ROME)
 
+    def count(request):
+        searches.append(request.url.params.get("categories"))
+        return geo(request)
 
-async def test_an_unreadable_answer_is_an_error():
-    client = httpx.AsyncClient(
-        transport=httpx.MockTransport(lambda r: httpx.Response(200, text="<html>")))
-    with pytest.raises(FamousSightsError):
-        await FamousSights(client=client).near(1, 2)
+    service = GeoapifyPlanService(
+        "key", client=httpx.AsyncClient(transport=httpx.MockTransport(count)))
+    for latitude in (1.001, 1.002):
+        await service.build_plan(
+            city="X", country="Y", num_days=1, latitude=latitude, longitude=2.0)
+    assert searches.count(CATEGORIES) == 1

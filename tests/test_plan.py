@@ -15,6 +15,7 @@ import services.chat_service as chat_module
 import services.hotel_recommendations as hotel_api
 from core.config import Settings
 from main import create_app
+from services.famous_sights import CATEGORIES as FAMOUS_CATEGORIES
 from services.place_recommendations import GeoapifyPlanService, MALL_CATEGORY, RESTAURANT_CATEGORY
 from tests.fakes import trip
 
@@ -64,6 +65,8 @@ class FakeGeoapifyTransport:
             if self.fail_places:
                 return httpx.Response(503, text="service unavailable")
             cat = params.get("categories")
+            if cat == FAMOUS_CATEGORIES:
+                return httpx.Response(200, json={"features": []})
             if cat == RESTAURANT_CATEGORY:
                 return httpx.Response(
                     200,
@@ -221,7 +224,7 @@ def test_frontend_plan_uses_coordinates_directly_and_stays_clean(chat_service):
 
     # Places fetched must ONLY be restaurants and malls
     place_cats = [params["categories"] for url, params in fake_geo.calls if url.endswith("/v2/places")]
-    assert set(place_cats) == {RESTAURANT_CATEGORY, MALL_CATEGORY}
+    assert set(place_cats) == {RESTAURANT_CATEGORY, MALL_CATEGORY, FAMOUS_CATEGORIES}
 
     # Clean JSON: no testing/debug keys leaked
     assert "coordinate_source" not in body
