@@ -6,6 +6,8 @@ import os
 import random
 from collections.abc import Sequence
 from datetime import date, datetime, time, timedelta
+from html import unescape
+from time import monotonic
 from typing import Any
 
 import httpx
@@ -27,6 +29,8 @@ from schemas.plan import (
     TestingTripPlan,
     TravelLeg,
 )
+from services import famous_sights as sights_data
+from services.famous_sights import SAME_PLACE_METERS, SightPool, distance_meters, rank_sights
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +60,8 @@ CATEGORY_WORDS = {
     "restaurants": "restaurant",
 }
 RESTAURANT = "restaurant"
+FAMOUS = "famous sights"
+FAMOUS_WORDS = {FAMOUS, "famous", "sights", "landmarks", "landmark", "attractions"}
 
 MEALS = ("lunch", "dinner")
 SLOT_TIMES = {
@@ -71,6 +77,8 @@ RETRY_STATUSES = {500, 502, 503, 504}
 # the free plan allows about 5 requests a second
 MAX_PARALLEL_REQUESTS = 4
 CACHE_SECONDS = 24 * 3600
+SIGHTS_CACHE_SECONDS = 7 * 24 * 3600
+SIGHTS_TIMEOUT = 40.0  # seconds; Geoapify itself stops at about 20
 MAX_PLACES = 300
 
 
@@ -79,6 +87,10 @@ class PlanServiceError(ApplicationError):
 
     def __init__(self, message: str, status_code: int = 503) -> None:
         super().__init__(message, status_code=status_code)
+
+
+class RequestRefused(PlanServiceError):
+    """Geoapify can't answer this request, for example because no road leads to an island."""
 
 
 def _seconds_to_minutes(seconds: float | int | None) -> int | None:
@@ -121,8 +133,8 @@ def is_open(place: PlanPlace, moment: datetime | None) -> bool:
 
 def chosen_interests(
     interests: Sequence[str], preferences: ActivityPreferencesPlaceholder
-) -> tuple[list[str], bool, list[str]]:
-    """What to do by day, whether to include restaurants, and notes about what we ignored."""
+) -> tuple[list[str], set[str], list[str]]:
+    """What to do by day, what is excluded, and notes about what we ignored."""
     ignored: list[str] = []
 
     def read(words: list[str]) -> list[str]:
@@ -130,7 +142,9 @@ def chosen_interests(
         for word in words:
             text = word.strip().lower()
             text = CATEGORY_WORDS.get(text, text)
-            if text in INTEREST_CATEGORIES or text == RESTAURANT:
+            if text in FAMOUS_WORDS:
+                text = FAMOUS
+            if text in INTEREST_CATEGORIES or text in (RESTAURANT, FAMOUS):
                 known.append(text)
             else:
                 ignored.append(word)
@@ -138,25 +152,40 @@ def chosen_interests(
 
     excluded = set(read(preferences.excluded_categories))
     wanted = list(dict.fromkeys([*read(preferences.preferred_categories), *interests]))
-    wanted = [i for i in wanted if i != RESTAURANT]
+    wanted = [i for i in wanted if i not in (RESTAURANT, FAMOUS)]
     kept = [i for i in wanted or DEFAULT_INTERESTS if i not in excluded]
     notes = []
     if ignored:
         notes.append(f"These activity types aren't supported and were ignored: {', '.join(ignored)}.")
-    return kept, RESTAURANT not in excluded, notes
+    return kept, excluded, notes
 
 
 class PlacePool:
     """Places still to visit, nearest first. Restaurants may repeat once all were used."""
 
-    def __init__(self, places: list[PlanPlace], repeat: bool = False) -> None:
+    def __init__(
+        self, places: list[PlanPlace], repeat: bool = False, visited: list[PlanPlace] | None = None
+    ) -> None:
+        self._visited = visited if visited is not None else []
         self._left = list(places)
         self._used: list[PlanPlace] = []
         self._repeat = repeat
 
+    def _seen(self, place: PlanPlace) -> bool:
+        """True if a famous sight of an earlier stop was this place, or a part of it."""
+        return any(
+            place.id == other.id
+            or (
+                other.famous
+                and place.type == "attraction"
+                and distance_meters(place, other) <= SAME_PLACE_METERS
+            )
+            for other in self._visited
+        )
+
     def take(self, moment: datetime | None, today: set[str]) -> PlanPlace | None:
         for place in self._left:
-            if place.id not in today and is_open(place, moment):
+            if place.id not in today and is_open(place, moment) and not self._seen(place):
                 self._left.remove(place)
                 self._used.append(place)
                 return place
@@ -201,6 +230,39 @@ def recommend_modes(legs: list[TravelLeg], max_walking_meters: int | None) -> No
             leg.recommended_mode = "drive"  # can't show that it fits the limit
 
 
+def _dict(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _text(value: Any) -> str | None:
+    # map data holds some names in HTML, such as "9/11 Memorial &amp; Museum"
+    return unescape(value).strip() or None if isinstance(value, str) else None
+
+
+def _osm_tags(props: dict[str, Any]) -> dict[str, Any]:
+    return _dict(_dict(props.get("datasource")).get("raw"))
+
+
+def _read_place(props: dict[str, Any], place_type: str, fallback_id: str) -> PlanPlace | None:
+    name = _text(props.get("name"))
+    lat, lon = _coordinate(props.get("lat")), _coordinate(props.get("lon"))
+    if name is None or lat is None or lon is None:
+        return None
+    tags = _osm_tags(props)
+    return PlanPlace(
+        id=str(props.get("place_id") or fallback_id),
+        name=name,
+        type=place_type,  # type: ignore[arg-type]
+        address=_text(props.get("formatted")) or _text(props.get("address_line2")) or "",
+        latitude=lat,
+        longitude=lon,
+        opening_hours=_text(props.get("opening_hours")) or _text(tags.get("opening_hours")),
+        website=_text(props.get("website")) or _text(tags.get("website")),
+        cuisine=(_text(_dict(props.get("catering")).get("cuisine")) or _text(tags.get("cuisine")))
+        if place_type == "restaurant" else None,
+    )
+
+
 class GeoapifyPlanService:
     """Builds day-by-day plans anchored on hotel coordinates, with walking & driving
     travel times between every consecutive stop and back to the hotel.
@@ -216,6 +278,7 @@ class GeoapifyPlanService:
         self.timeout = timeout
         self._client = client
         self._cache = TTLCache(ttl=CACHE_SECONDS, max_size=2000)
+        self._sights_cache = TTLCache(ttl=SIGHTS_CACHE_SECONDS, max_size=500)
 
     def _api_key(self) -> str:
         key = (self._configured_api_key or os.environ.get("GEOAPIFY_API_KEY") or "").strip()
@@ -225,13 +288,20 @@ class GeoapifyPlanService:
             )
         return key
 
-    async def _get(self, url: str, query: dict[str, Any]) -> httpx.Response:
+    async def _get(self, url: str, query: dict[str, Any], timeout: float) -> httpx.Response:
         if self._client is not None:
-            return await self._client.get(url, params=query, timeout=self.timeout)
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+            return await self._client.get(url, params=query, timeout=timeout)
+        async with httpx.AsyncClient(timeout=timeout) as client:
             return await client.get(url, params=query)
 
-    async def _get_json(self, url: str, params: dict[str, Any]) -> dict[str, Any]:
+    async def _get_json(
+        self,
+        url: str,
+        params: dict[str, Any],
+        *,
+        timeout: float | None = None,
+        keep: bool = True,
+    ) -> dict[str, Any]:
         cache_key = (url, tuple(sorted(params.items())))
         cached = self._cache.get(cache_key)
         if cached is not None:
@@ -241,7 +311,7 @@ class GeoapifyPlanService:
         for attempt in range(MAX_ATTEMPTS):
             last = attempt == MAX_ATTEMPTS - 1
             try:
-                response = await self._get(url, query)
+                response = await self._get(url, query, timeout or self.timeout)
             except httpx.TimeoutException as exc:
                 raise PlanServiceError("Geoapify took too long to answer.") from exc
             except httpx.HTTPError as exc:
@@ -259,6 +329,8 @@ class GeoapifyPlanService:
             raise PlanServiceError("Geoapify rejected GEOAPIFY_API_KEY (HTTP 401).")
         if response.status_code == 429:
             raise PlanServiceError("The Geoapify request limit was reached (HTTP 429).")
+        if response.status_code == 400:
+            raise RequestRefused(f"Geoapify returned HTTP 400 on {url}.")
         if response.status_code >= 400:
             raise PlanServiceError(
                 f"Geoapify returned HTTP {response.status_code} on {url}."
@@ -270,7 +342,8 @@ class GeoapifyPlanService:
             raise PlanServiceError("Geoapify returned unreadable JSON.") from exc
         if not isinstance(data, dict):
             raise PlanServiceError("Geoapify returned an unexpected JSON payload.")
-        self._cache.set(cache_key, data)
+        if keep:
+            self._cache.set(cache_key, data)
         return data
 
     async def _geocode_text(self, text: str) -> tuple[float, float] | None:
@@ -375,32 +448,74 @@ class GeoapifyPlanService:
                 continue
             seen.add(key)
 
-            lat, lon = _coordinate(props.get("lat")), _coordinate(props.get("lon"))
-            if lat is None or lon is None:
-                continue
-
-            datasource = props.get("datasource") if isinstance(props.get("datasource"), dict) else {}
-            raw_osm = datasource.get("raw") if isinstance(datasource.get("raw"), dict) else {}
-            catering = props.get("catering") if isinstance(props.get("catering"), dict) else {}
-
-            def text(value: Any) -> str | None:
-                return value if isinstance(value, str) and value else None
-
-            places.append(
-                PlanPlace(
-                    id=str(props.get("place_id") or f"{place_type}_{len(places) + 1}"),
-                    name=name,
-                    type=place_type,  # type: ignore[arg-type]
-                    address=text(props.get("formatted")) or text(props.get("address_line2")) or "",
-                    latitude=lat,
-                    longitude=lon,
-                    opening_hours=text(props.get("opening_hours")) or text(raw_osm.get("opening_hours")),
-                    website=text(props.get("website")) or text(raw_osm.get("website")),
-                    cuisine=(text(catering.get("cuisine")) or text(raw_osm.get("cuisine")))
-                    if place_type == "restaurant" else None,
-                )
-            )
+            place = _read_place(props, place_type, f"{place_type}_{len(places) + 1}")
+            if place is not None:
+                places.append(place)
         return places
+
+    async def _search_sights(self, latitude: float, longitude: float) -> list[PlanPlace]:
+        # about 1 km is close enough, and lets hotels in one area share the answer
+        latitude, longitude = round(latitude, 2), round(longitude, 2)
+        cached = self._sights_cache.get((latitude, longitude))
+        if cached is not None:
+            return cached
+        answers = await asyncio.gather(
+            *(self._sight_features(kind, latitude, longitude) for kind in sights_data.CATEGORIES),
+            return_exceptions=True,
+        )
+        failed = [answer for answer in answers if isinstance(answer, BaseException)]
+        for error in failed:
+            if not isinstance(error, PlanServiceError):
+                raise error
+        if len(failed) == len(answers):
+            raise failed[0]
+
+        found = []
+        for answer in answers:
+            if isinstance(answer, BaseException):
+                logger.warning("a search for famous sights failed: %s", answer)
+                continue
+            for feature in answer:
+                props = _dict(_dict(feature).get("properties"))
+                place = _read_place(props, "attraction", f"sight_{len(found)}")
+                if place is None:
+                    continue
+                tags = _osm_tags(props)
+                place.famous = True
+                # the local name can be in a script that the traveller can't read
+                place.name = _text(tags.get("name:en")) or place.name
+                found.append((place, tags))
+        sights = rank_sights(found, latitude, longitude)
+        if not failed:
+            self._sights_cache.set((latitude, longitude), sights)
+        return sights
+
+    async def _sight_features(self, kind: str, latitude: float, longitude: float) -> list[Any]:
+        for radius in (sights_data.RADIUS_METERS, sights_data.SMALLER_RADIUS_METERS):
+            started = monotonic()
+            data = await self._get_json(
+                PLACES_URL,
+                {
+                    "categories": kind,
+                    # no bias: it would return the nearest places instead of the city's
+                    "filter": f"circle:{longitude},{latitude},{radius}",
+                    "limit": sights_data.SEARCH_LIMIT,
+                },
+                timeout=max(self.timeout, SIGHTS_TIMEOUT),
+                keep=False,  # hundreds of places with all their tags; only the best are kept
+            )
+            features = data.get("features") or []
+            if features or monotonic() - started < sights_data.CUT_OFF_SECONDS:
+                return features
+        raise PlanServiceError(f"Geoapify was too slow to find {kind} places.")
+
+    async def _famous(self, anchor: AnchorHotel, notes: list[str]) -> list[PlanPlace]:
+        try:
+            return await self._search_sights(anchor.latitude, anchor.longitude)
+        except PlanServiceError as exc:
+            logger.warning("planning without famous sights: %s", exc)
+            notes.append("The city's famous sights couldn't be loaded, so they may be missing.")
+            return []
 
     async def _route_legs(
         self,
@@ -419,6 +534,12 @@ class GeoapifyPlanService:
                 ROUTING_URL,
                 {"waypoints": encoded, "mode": mode},
             )
+        except RequestRefused:
+            if leg_count == 1:
+                return [(None, None)]
+            # one stop that can't be reached shouldn't cost the whole day its travel times
+            legs = [await self._route_legs(waypoints[i:i + 2], mode) for i in range(leg_count)]
+            return [leg for [leg] in legs]
         except PlanServiceError as exc:
             logger.warning("Geoapify routing (%s) failed, leaving leg estimates empty: %s", mode, exc)
             return [(None, None)] * leg_count
@@ -455,12 +576,16 @@ class GeoapifyPlanService:
         longitude: float | None = None,
         radius_meters: int = 5000,
         interests: Sequence[str] = (),
+        famous_sights: bool = True,
         budget_direction: BudgetDirectionPlaceholder | None = None,
         activity_preferences: ActivityPreferencesPlaceholder | None = None,
     ) -> TestingTripPlan:
         preferences = activity_preferences or ActivityPreferencesPlaceholder()
-        activities, with_restaurants, notes = chosen_interests(interests, preferences)
-        if not activities and not with_restaurants:
+        activities, excluded, notes = chosen_interests(interests, preferences)
+        with_restaurants = RESTAURANT not in excluded
+        # most famous sights are historic, so someone who avoids history won't want them
+        with_famous = famous_sights and not excluded & {FAMOUS, "history"}
+        if not activities and not with_restaurants and not with_famous:
             raise PlanServiceError(
                 "Every activity type is excluded, so there is nothing to plan.", status_code=422
             )
@@ -489,7 +614,11 @@ class GeoapifyPlanService:
                     limit=limit,
                 )
 
-        found = await asyncio.gather(
+        async def no_sights() -> list[PlanPlace]:
+            return []
+
+        famous, *found = await asyncio.gather(
+            self._famous(anchor, notes) if with_famous else no_sights(),
             *([search(RESTAURANT_CATEGORY, "restaurant")] if with_restaurants else []),
             *(
                 search(",".join(INTEREST_CATEGORIES[i]), "mall" if i == "shopping" else "attraction")
@@ -497,7 +626,7 @@ class GeoapifyPlanService:
             ),
         )
         restaurants = found.pop(0) if with_restaurants else []
-        if not restaurants and not any(found):
+        if not famous and not restaurants and not any(found):
             raise PlanServiceError(
                 f"No places to visit were found within {radius_meters / 1000:g} km of {anchor.name}. "
                 "Try a larger radius or other activities.",
@@ -508,24 +637,46 @@ class GeoapifyPlanService:
         for interest, places in zip(activities, found):
             available_counts["malls" if interest == "shopping" else interest] = len(places)
 
+        if famous:
+            available_counts["famous_sights"] = len(famous)
+
+        visited: list[PlanPlace] = []
+        # leave more afternoons to the interests of a traveller who named some
+        has_wishes = bool(interests or preferences.preferred_categories)
+        sights = SightPool(famous, num_days if has_wishes else 2 * num_days)
         meals = PlacePool(restaurants, repeat=True)
-        outings = ActivityPools([PlacePool(places) for places in found])
+        outings = ActivityPools([PlacePool(places, visited=visited) for places in found])
 
         slot_names = [
             name for name in SLOT_TIMES
-            if (with_restaurants if name in MEALS else bool(activities))
+            if (with_restaurants if name in MEALS else bool(activities or famous))
             and not (name == "morning" and preferences.pace == "relaxed")
         ]
         choices: list[list[tuple[str, PlanPlace]]] = []
         for day_index in range(num_days):
             today: set[str] = set()
             chosen = []
+            first_outing = True
+            sight: PlanPlace | None = None
             for name in slot_names:
                 moment = (
                     datetime.combine(start_date + timedelta(days=day_index), SLOT_TIMES[name])
                     if start_date else None
                 )
-                place = (meals if name in MEALS else outings).take(moment, today)
+                if name in MEALS:
+                    place = meals.take(moment, today)
+                else:
+                    def fits(option: PlanPlace) -> bool:
+                        return is_open(option, moment) and all(v.id != option.id for v in visited)
+
+                    if first_outing:
+                        place = sight = sights.next(fits)
+                    else:
+                        place = sights.next_to(sight, fits) if sight else None
+                    first_outing = False
+                    place = place or outings.take(moment, today)
+                    if place is not None:
+                        visited.append(place)
                 if place is not None:
                     today.add(place.id)
                     chosen.append((name, place))
@@ -575,6 +726,7 @@ class GeoapifyPlanService:
             budget_direction=budget_direction or BudgetDirectionPlaceholder(),
             activity_preferences=preferences,
             places_scope=[
+                *(["famous sights"] if famous else []),
                 *(["restaurants"] if with_restaurants else []),
                 *("malls" if i == "shopping" else i for i in activities),
             ],

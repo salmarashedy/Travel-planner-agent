@@ -25,6 +25,7 @@ from schemas.plan import ActivityPreferencesPlaceholder, PlanPlace
 from schemas.trip import Extraction, TripSpec
 from services.chat_service import ChatService
 from services.hotel_recommendations import HotelSearchError, find_hotels
+from services.famous_sights import CATEGORIES as FAMOUS_CATEGORIES
 from services.place_recommendations import (
     MALL_CATEGORY,
     RESTAURANT_CATEGORY,
@@ -421,7 +422,8 @@ async def test_unused_locks_are_dropped(chat_service):
 class Geo:
     """Geoapify with `count` places for every kind that is not in `empty`."""
 
-    def __init__(self, count=30, empty=(), hours=None, failures=0):
+    def __init__(self, count=30, empty=(), hours=None, failures=0, sights=()):
+        self.sights = list(sights)
         self.count, self.empty, self.hours, self.failures = count, empty, hours, failures
         self.categories, self.requests = [], 0
 
@@ -436,6 +438,8 @@ class Geo:
                     for i in range(params["waypoints"].count("|"))]
             return httpx.Response(200, json={"features": [{"properties": {"legs": legs}}]})
         kind = params["categories"]
+        if kind in FAMOUS_CATEGORIES and "bias" not in params:
+            return httpx.Response(200, json={"features": self.sights})
         self.categories.append(kind)
         places = [] if kind in self.empty else [
             {"properties": {"place_id": f"{kind}{i}", "name": f"{kind} {i}", "lat": 1, "lon": 2,

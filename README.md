@@ -78,7 +78,14 @@ its name. Optional: `start_date` (skips places that are closed at that time), `i
 `activity_preferences` with `preferred_categories`, `excluded_categories`, `max_walking_meters`
 per day and `pace: "relaxed"` (free mornings).
 
-Each day alternates activities and restaurants, with walking and driving times that include the
+Each day starts with one of the city's famous sights, up to 15 km from the hotel and most
+famous first. Two top sights in one area, such as St Peter's Basilica and the Sistine Chapel,
+share a day. OpenStreetMap has no measure of fame, so the app counts how many languages a place's
+name is translated into, and prefers sights near the hotel. The first plan in an area can take
+20 seconds longer and uses up to about 75 Geoapify credits; the result is kept for a week. Send `famous_sights: false` to leave them out. If the search for them
+fails, the plan is made without them and says so in `warnings`.
+
+The rest of the day alternates activities and restaurants, with walking and driving times that include the
 way back to the hotel. Without interests, the activities are malls. `status` is `partial`, with
 the reason in `warnings`, when some days could not be filled; finding nothing at all is a 404.
 
