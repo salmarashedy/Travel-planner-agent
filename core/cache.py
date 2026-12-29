@@ -33,6 +33,11 @@ class TTLCache:
             while len(self._items) > self.max_size:
                 self._items.popitem(last=False)
 
+    def discard_if(self, matches: Callable[[Any], bool]) -> None:
+        with self._lock:
+            for key in [k for k, (_, value) in self._items.items() if matches(value)]:
+                del self._items[key]
+
     def clear(self) -> None:
         with self._lock:
             self._items.clear()

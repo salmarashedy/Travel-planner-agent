@@ -15,6 +15,8 @@ from core.exceptions import ApplicationError
 CLIENT_COOKIE = "travel_client"
 CLIENT_TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 COOKIE_MAX_AGE = 30 * 24 * 3600
+# the longest browsers allow, so a traveller still finds a stay booked months ahead
+BOOKING_COOKIE_MAX_AGE = 400 * 24 * 3600
 MINUTE = 60
 DAY = 24 * 3600
 MAX_TRACKED_CLIENTS = 10_000
@@ -88,6 +90,28 @@ def limit_plan(request: Request) -> None:
     )
 
 
+def limit_booking(request: Request) -> None:
+    settings = _settings(request)
+    request.app.state.rate_limiter.check(
+        "booking", _client_address(request), [(settings.booking_limit_per_minute, MINUTE)]
+    )
+
+
+def _keep_client(request: Request, response: Response, token: str, max_age: int) -> None:
+    response.set_cookie(
+        CLIENT_COOKIE,
+        token,
+        max_age=max_age,
+        httponly=True,
+        samesite="lax",
+        secure=_settings(request).cookie_secure or request.url.scheme == "https",
+    )
+
+
+def _owner_id(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()[:32]
+
+
 def chat_owner(request: Request, response: Response) -> str:
     """Tie chats to the browser that started them, so a session ID alone opens nothing.
 
@@ -97,12 +121,14 @@ def chat_owner(request: Request, response: Response) -> str:
     token = request.cookies.get(CLIENT_COOKIE, "")
     if not CLIENT_TOKEN.fullmatch(token):
         token = secrets.token_urlsafe(32)
-        response.set_cookie(
-            CLIENT_COOKIE,
-            token,
-            max_age=COOKIE_MAX_AGE,
-            httponly=True,
-            samesite="lax",
-            secure=_settings(request).cookie_secure or request.url.scheme == "https",
-        )
-    return hashlib.sha256(token.encode()).hexdigest()[:32]
+        _keep_client(request, response, token, COOKIE_MAX_AGE)
+    return _owner_id(token)
+
+
+def booking_owner(request: Request, response: Response) -> str:
+    """The same owner as in the chat, remembered for longer."""
+    token = request.cookies.get(CLIENT_COOKIE, "")
+    if not CLIENT_TOKEN.fullmatch(token):
+        token = secrets.token_urlsafe(32)
+    _keep_client(request, response, token, BOOKING_COOKIE_MAX_AGE)
+    return _owner_id(token)
