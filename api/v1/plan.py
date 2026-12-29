@@ -131,7 +131,7 @@ async def chat_plan_test(
     summary="Frontend endpoint: clean daily plan only",
     description=(
         "Clean, frontend-ready endpoint returning ONLY the day-by-day plan with "
-        "restaurants and activities that match the interests (malls when none are given), "
+        "a famous sight each day, restaurants and activities that match the interests (malls when none are given), "
         "walking & car travel times between every stop and back to the hotel, and "
         "next-phase placeholders. `status` is partial when some days could not be filled. Counts on latitude/longitude directly; falls back "
         "to geocoding hotel_name if coordinates are omitted."
@@ -152,6 +152,7 @@ async def create_plan(
         longitude=body.longitude,
         radius_meters=body.radius_meters,
         interests=body.interests,
+        famous_sights=body.famous_sights,
         budget_direction=body.budget_direction,
         activity_preferences=body.activity_preferences,
     )

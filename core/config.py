@@ -30,6 +30,10 @@ class Settings(BaseSettings):
     liteapi_key: str | None = Field(default=None, validation_alias="LITEAPI_KEY")
     geoapify_api_key: str | None = Field(default=None, validation_alias="GEOAPIFY_API_KEY")
     geoapify_timeout: float = Field(default=20.0, gt=0, validation_alias="GEOAPIFY_TIMEOUT")
+    # Wikimedia asks for a name and a way to contact whoever runs the app
+    wikidata_user_agent: str = Field(
+        default="travel-planner-backend/0.1", validation_alias="WIKIDATA_USER_AGENT"
+    )
     mlflow_tracking_uri: str = Field(
         # MLflow 3 refuses a plain ./mlruns folder
         default="sqlite:///mlflow.db", validation_alias="MLFLOW_TRACKING_URI"

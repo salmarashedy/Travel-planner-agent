@@ -78,7 +78,13 @@ its name. Optional: `start_date` (skips places that are closed at that time), `i
 `activity_preferences` with `preferred_categories`, `excluded_categories`, `max_walking_meters`
 per day and `pace: "relaxed"` (free mornings).
 
-Each day alternates activities and restaurants, with walking and driving times that include the
+Each day starts with one of the city's famous sights, up to 10 km from the hotel and most
+famous first. They come from [Wikidata](https://www.wikidata.org), ranked by how many Wikipedia
+languages cover them; set `WIKIDATA_USER_AGENT` with a contact before going public, as Wikimedia
+asks. Send `famous_sights: false` to leave them out. If Wikidata is down, the plan is made
+without them and says so in `warnings`.
+
+The rest of the day alternates activities and restaurants, with walking and driving times that include the
 way back to the hotel. Without interests, the activities are malls. `status` is `partial`, with
 the reason in `warnings`, when some days could not be filled; finding nothing at all is a 404.
 

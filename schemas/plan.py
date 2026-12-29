@@ -32,7 +32,8 @@ class ActivityPreferencesPlaceholder(BaseModel):
     """Lets the customer prefer or exclude activity types, and limit walking.
 
     Categories are an interest (history, food, nature, shopping, adventure, beaches) or
-    "restaurant". A relaxed pace leaves the morning free; packed is the same as balanced.
+    "restaurant". Excluding "famous sights" or history leaves out the famous sight of
+    each day. A relaxed pace leaves the morning free; packed is the same as balanced.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -103,6 +104,7 @@ class PlanPlace(BaseModel):
     opening_hours: str | None = None
     website: str | None = None
     cuisine: str | None = None
+    famous: bool = False  # one of the city's best-known sights
 
 
 class PlanSlot(BaseModel):
@@ -175,6 +177,8 @@ class PlanRequest(BaseModel):
     longitude: float | None = Field(default=None, ge=-180, le=180)
     radius_meters: int = Field(default=5000, ge=500, le=30000)
     interests: list[Interest] = Field(default_factory=list)
+    # start each day with one of the city's best-known sights
+    famous_sights: bool = True
     budget_direction: BudgetDirectionPlaceholder = Field(default_factory=BudgetDirectionPlaceholder)
     activity_preferences: ActivityPreferencesPlaceholder = Field(
         default_factory=ActivityPreferencesPlaceholder

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
 import random
 from collections.abc import Sequence
@@ -27,6 +28,7 @@ from schemas.plan import (
     TestingTripPlan,
     TravelLeg,
 )
+from services.famous_sights import FamousSights, FamousSightsError
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +58,10 @@ CATEGORY_WORDS = {
     "restaurants": "restaurant",
 }
 RESTAURANT = "restaurant"
+FAMOUS = "famous sights"
+FAMOUS_WORDS = {FAMOUS, "famous", "sights", "landmarks", "landmark", "attractions"}
+# the same sight can come from both sources, under names in two languages
+SAME_PLACE_METERS = 120
 
 MEALS = ("lunch", "dinner")
 SLOT_TIMES = {
@@ -121,8 +127,8 @@ def is_open(place: PlanPlace, moment: datetime | None) -> bool:
 
 def chosen_interests(
     interests: Sequence[str], preferences: ActivityPreferencesPlaceholder
-) -> tuple[list[str], bool, list[str]]:
-    """What to do by day, whether to include restaurants, and notes about what we ignored."""
+) -> tuple[list[str], set[str], list[str]]:
+    """What to do by day, what is excluded, and notes about what we ignored."""
     ignored: list[str] = []
 
     def read(words: list[str]) -> list[str]:
@@ -130,7 +136,9 @@ def chosen_interests(
         for word in words:
             text = word.strip().lower()
             text = CATEGORY_WORDS.get(text, text)
-            if text in INTEREST_CATEGORIES or text == RESTAURANT:
+            if text in FAMOUS_WORDS:
+                text = FAMOUS
+            if text in INTEREST_CATEGORIES or text in (RESTAURANT, FAMOUS):
                 known.append(text)
             else:
                 ignored.append(word)
@@ -138,12 +146,19 @@ def chosen_interests(
 
     excluded = set(read(preferences.excluded_categories))
     wanted = list(dict.fromkeys([*read(preferences.preferred_categories), *interests]))
-    wanted = [i for i in wanted if i != RESTAURANT]
+    wanted = [i for i in wanted if i not in (RESTAURANT, FAMOUS)]
     kept = [i for i in wanted or DEFAULT_INTERESTS if i not in excluded]
     notes = []
     if ignored:
         notes.append(f"These activity types aren't supported and were ignored: {', '.join(ignored)}.")
-    return kept, RESTAURANT not in excluded, notes
+    return kept, excluded, notes
+
+
+def distance_meters(a: PlanPlace, b: PlanPlace) -> float:
+    # flat-earth distance is exact enough for a few hundred metres
+    north = math.radians(a.latitude - b.latitude)
+    east = math.radians(a.longitude - b.longitude) * math.cos(math.radians(a.latitude))
+    return 6_371_000 * math.hypot(north, east)
 
 
 class PlacePool:
@@ -211,7 +226,9 @@ class GeoapifyPlanService:
         api_key: str | None = None,
         timeout: float = 20.0,
         client: httpx.AsyncClient | None = None,
+        famous_sights: FamousSights | None = None,
     ) -> None:
+        self._famous_sights = famous_sights
         self._configured_api_key = api_key
         self.timeout = timeout
         self._client = client
@@ -402,6 +419,16 @@ class GeoapifyPlanService:
             )
         return places
 
+    async def _famous(self, anchor: AnchorHotel, notes: list[str]) -> list[PlanPlace]:
+        if self._famous_sights is None:
+            return []
+        try:
+            return await self._famous_sights.near(anchor.latitude, anchor.longitude)
+        except FamousSightsError as exc:
+            logger.warning("planning without famous sights: %s", exc)
+            notes.append("The city's famous sights couldn't be loaded, so they may be missing.")
+            return []
+
     async def _route_legs(
         self,
         waypoints: list[tuple[float, float]],
@@ -455,12 +482,16 @@ class GeoapifyPlanService:
         longitude: float | None = None,
         radius_meters: int = 5000,
         interests: Sequence[str] = (),
+        famous_sights: bool = True,
         budget_direction: BudgetDirectionPlaceholder | None = None,
         activity_preferences: ActivityPreferencesPlaceholder | None = None,
     ) -> TestingTripPlan:
         preferences = activity_preferences or ActivityPreferencesPlaceholder()
-        activities, with_restaurants, notes = chosen_interests(interests, preferences)
-        if not activities and not with_restaurants:
+        activities, excluded, notes = chosen_interests(interests, preferences)
+        with_restaurants = RESTAURANT not in excluded
+        # most famous sights are historic, so someone who avoids history won't want them
+        with_famous = famous_sights and not excluded & {FAMOUS, "history"}
+        if not activities and not with_restaurants and not with_famous:
             raise PlanServiceError(
                 "Every activity type is excluded, so there is nothing to plan.", status_code=422
             )
@@ -489,7 +520,11 @@ class GeoapifyPlanService:
                     limit=limit,
                 )
 
-        found = await asyncio.gather(
+        async def no_sights() -> list[PlanPlace]:
+            return []
+
+        famous, *found = await asyncio.gather(
+            self._famous(anchor, notes) if with_famous else no_sights(),
             *([search(RESTAURANT_CATEGORY, "restaurant")] if with_restaurants else []),
             *(
                 search(",".join(INTEREST_CATEGORIES[i]), "mall" if i == "shopping" else "attraction")
@@ -497,7 +532,7 @@ class GeoapifyPlanService:
             ),
         )
         restaurants = found.pop(0) if with_restaurants else []
-        if not restaurants and not any(found):
+        if not famous and not restaurants and not any(found):
             raise PlanServiceError(
                 f"No places to visit were found within {radius_meters / 1000:g} km of {anchor.name}. "
                 "Try a larger radius or other activities.",
@@ -508,24 +543,40 @@ class GeoapifyPlanService:
         for interest, places in zip(activities, found):
             available_counts["malls" if interest == "shopping" else interest] = len(places)
 
+        if famous:
+            available_counts["famous_sights"] = len(famous)
+
+        # a sight that opens a day shouldn't come back as an ordinary activity
+        opening = famous[:num_days]
+        found = [
+            [p for p in places if all(distance_meters(p, f) > SAME_PLACE_METERS for f in opening)]
+            for places in found
+        ]
+        sights = PlacePool(famous)
         meals = PlacePool(restaurants, repeat=True)
         outings = ActivityPools([PlacePool(places) for places in found])
 
         slot_names = [
             name for name in SLOT_TIMES
-            if (with_restaurants if name in MEALS else bool(activities))
+            if (with_restaurants if name in MEALS else bool(activities or famous))
             and not (name == "morning" and preferences.pace == "relaxed")
         ]
         choices: list[list[tuple[str, PlanPlace]]] = []
         for day_index in range(num_days):
             today: set[str] = set()
             chosen = []
+            sight_seen = False
             for name in slot_names:
                 moment = (
                     datetime.combine(start_date + timedelta(days=day_index), SLOT_TIMES[name])
                     if start_date else None
                 )
-                place = (meals if name in MEALS else outings).take(moment, today)
+                if name in MEALS:
+                    place = meals.take(moment, today)
+                else:
+                    place = None if sight_seen else sights.take(moment, today)
+                    sight_seen = True
+                    place = place or outings.take(moment, today)
                 if place is not None:
                     today.add(place.id)
                     chosen.append((name, place))
@@ -575,6 +626,7 @@ class GeoapifyPlanService:
             budget_direction=budget_direction or BudgetDirectionPlaceholder(),
             activity_preferences=preferences,
             places_scope=[
+                *(["famous sights"] if famous else []),
                 *(["restaurants"] if with_restaurants else []),
                 *("malls" if i == "shopping" else i for i in activities),
             ],
@@ -638,4 +690,5 @@ def build_plan_service(settings: Settings) -> GeoapifyPlanService:
     return GeoapifyPlanService(
         api_key=settings.geoapify_api_key,
         timeout=settings.geoapify_timeout,
+        famous_sights=FamousSights(user_agent=settings.wikidata_user_agent),
     )
