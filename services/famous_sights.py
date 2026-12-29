@@ -69,13 +69,21 @@ def same_area(a: PlanPlace, b: PlanPlace) -> bool:
     )
 
 
+def is_station(tags: dict[str, Any]) -> bool:
+    return (
+        tags.get("railway") == "station"
+        or tags.get("building") == "train_station"
+        or tags.get("historic") == "railway_station"
+    )
+
+
 def is_sight(tags: dict[str, Any]) -> bool:
     """False for the famous things that nobody goes to see as one stop, such as the Nile."""
     return (
         tags.get("place", "square") in SIGHT_PLACES
         and tags.get("tourism") not in NOT_SIGHTS
         # a station is only a sight if it is also marked as an attraction
-        and not (tags.get("railway") == "station" and "tourism" not in tags)
+        and ("tourism" in tags or not is_station(tags))
         and tags.get("boundary") not in ("administrative", "political")
         and "waterway" not in tags
         and tags.get("natural") != "water"
@@ -109,9 +117,10 @@ def rank_sights(
 class SightPool:
     """Famous sights still to visit, spread over the city so that days differ."""
 
-    def __init__(self, sights: list[PlanPlace], num_days: int) -> None:
+    def __init__(self, sights: list[PlanPlace], must_see: int) -> None:
+        """The first `must_see` sights may also fill the afternoon next to another sight."""
         self._left = list(sights)
-        self._must_see = {sight.id for sight in sights[:num_days]}
+        self._must_see = {sight.id for sight in sights[:must_see]}
         self._used: list[PlanPlace] = []
 
     def _use(self, sight: PlanPlace | None) -> PlanPlace | None:

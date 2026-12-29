@@ -73,6 +73,7 @@ async def test_a_closed_sight_waits_for_a_day_when_it_is_open():
     {"highway": "primary"},
     {"tourism": "hotel"},
     {"railway": "station"},
+    {"historic": "railway_station", "building": "train_station"},
 ])
 async def test_rivers_districts_and_streets_are_not_sights(tags):
     assert names(await plan(Geo(sights=[sight("Nile", 14, **tags)])))[0] == []
@@ -181,3 +182,11 @@ async def test_an_empty_answer_after_the_cut_off_is_searched_again_closer_and_no
     slow.update(CATEGORIES)
     result = await plan(stopped)
     assert names(result) == [[], [], []] and "couldn't be loaded" in result.warnings[0]
+
+
+async def test_chosen_interests_keep_more_afternoons():
+    sights = [sight("Great Pyramid", 14, 1.03), sight("Museum", 13, 1.01), sight("Sphinx", 9, 1.032)]
+    by_default = await plan(Geo(sights=sights), num_days=2)
+    assert sorted(names(by_default)) == [["Great Pyramid", "Sphinx"], ["Museum"]]
+    with_wishes = await plan(Geo(sights=sights), num_days=2, interests=["nature"])
+    assert sorted(names(with_wishes)) == [["Great Pyramid"], ["Museum"]]

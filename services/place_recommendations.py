@@ -641,7 +641,9 @@ class GeoapifyPlanService:
             available_counts["famous_sights"] = len(famous)
 
         visited: list[PlanPlace] = []
-        sights = SightPool(famous, num_days)
+        # leave more afternoons to the interests of a traveller who named some
+        has_wishes = bool(interests or preferences.preferred_categories)
+        sights = SightPool(famous, num_days if has_wishes else 2 * num_days)
         meals = PlacePool(restaurants, repeat=True)
         outings = ActivityPools([PlacePool(places, visited=visited) for places in found])
 
