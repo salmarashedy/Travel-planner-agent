@@ -13,6 +13,7 @@ from urllib.parse import quote as url_quote
 from urllib.parse import urlencode
 
 from core.exceptions import ApplicationError
+from core.metrics import BOOKINGS, counted
 from schemas.booking import (
     BookingRequest,
     BookingResponse,
@@ -207,10 +208,16 @@ def _response(booking: SavedBooking) -> BookingResponse:
     )
 
 
+def _how_it_went(booking: BookingResponse) -> str:
+    # a failed one was counted when we gave up on it
+    return "unclear" if booking.status in ("pending", "failed") else "ok"
+
+
 class BookingService:
     def __init__(self, store: BookingStore) -> None:
         self.store = store
 
+    @counted(BOOKINGS, "quote")
     async def quote(self, offer_id: str, owner: str) -> QuoteResponse:
         """Hold the offer for a moment and say what it costs now."""
         _require_test_mode()
@@ -247,6 +254,7 @@ class BookingService:
             terms_changed=bool(data.get("cancellationChanged") or data.get("boardChanged")),
         )
 
+    @counted(BOOKINGS, "book", result=_how_it_went)
     async def book(self, request: BookingRequest, owner: str) -> BookingResponse:
         """Book a quote. Sending the same quote again returns the same booking."""
         _require_test_mode()
@@ -368,6 +376,7 @@ class BookingService:
             await self._record(booking.id, found)
         elif self.store.clock() - booking.claimed_at > GIVE_UP_AFTER:
             await self.store.fail(booking.id)
+            BOOKINGS.labels("book", "error").inc()
         return await self._get(booking.id, owner)
 
     async def _look_up(self, booking: SavedBooking) -> dict | None:
@@ -394,6 +403,7 @@ class BookingService:
             timeout=LOOKUP_TIMEOUT,
         ))
 
+    @counted(BOOKINGS, "cancel")
     async def cancel(self, booking_id: str, owner: str) -> BookingResponse:
         _require_test_mode()
         booking = await self._refresh(await self._get(booking_id, owner), owner)

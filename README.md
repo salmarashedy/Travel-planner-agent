@@ -422,7 +422,8 @@ How it is built:
 
 ## Monitoring
 
-Prometheus and Grafana show the waiting time, AI errors, hotel searches and memory use on a dashboard.
+Prometheus and Grafana show the waiting time, AI errors, hotel searches, bookings,
+itineraries and memory use on a dashboard. Its Risks row turns red when a limit is crossed.
 
 1. Put `METRICS_PORT=9464` in `.env` and start the backend.
 2. Open Docker Desktop, then run `docker compose -f monitoring/docker-compose.yml up -d`.
@@ -436,6 +437,9 @@ If the dashboard says DOWN, http://localhost:9090/targets shows why Prometheus c
 | `travel_chat_...`, `travel_trips_confirmed_total` | Answers, how long travelers wait, confirmed trips |
 | `travel_llm_...` | Calls to the model, failures, time and tokens |
 | `travel_ai_values_dropped_total` | Values the model reported although the traveler never said them |
+| `travel_ai_messages_with_dropped_values_total` | Messages with at least one such value |
+| `travel_bookings_total` | Price checks, bookings and cancellations, and how they ended |
+| `travel_plans_total`, `travel_geoapify_...` | Itineraries, requests to Geoapify and an estimate of its credits |
 | `travel_memory_events_total` | Memory: questions, saved facts, made-up answers, deletions |
 | `travel_hotel_...`, `travel_http_...` | Hotel searches, and API calls by route |
 
@@ -444,8 +448,24 @@ answers on this computer, so the website never shows them. On Linux, Docker need
 `METRICS_HOST=0.0.0.0` and a firewall in front of it. Run one uvicorn worker, because only one can use
 the port.
 
-`monitoring/alerts.yml` has four alerts: the backend is down, the model fails, answers are slow, and
-hotel searches fail. They only show up in Prometheus; nobody gets a message.
+`monitoring/alerts.yml` has nine alerts. They only show up in Prometheus and as a number on the
+dashboard; nobody gets a message. The limits are starting points, to be tuned with real traffic.
+
+| Alert | Limit |
+|---|---|
+| `BackendDown` | No answer for 1 minute |
+| `AIFailing` | More than 3 failed calls to the model in 10 minutes |
+| `SlowAnswers` | 5% of the answers take over 60 seconds, for 5 minutes |
+| `HotelSearchFailing` | More than 3 failed searches in 15 minutes |
+| `ChatFailing` | More than 5% of the messages in 10 minutes get an error |
+| `AIInventingValues` | A made-up value in more than 20% of the messages in 1 hour |
+| `BookingFailing` | Any failed price check, booking or cancellation in 15 minutes |
+| `ItineraryFailing` | More than 3 failed itineraries in 15 minutes |
+| `GeoapifyCreditsLow` | More than 80% of the 3,000 free credits in 24 hours |
+
+Prometheus can't see when the model misses or misreads a detail. The [golden messages](#tests) check
+that, so run them before each release: they fail below 90% (85% on the held-out messages) correct
+message types or 70% found values, and on any made-up value.
 
 ## Deployment
 

@@ -2,8 +2,11 @@
 
 import logging
 import time
+from functools import wraps
 
 from prometheus_client import Counter, Histogram, start_http_server
+
+from core.exceptions import ApplicationError
 
 logger = logging.getLogger(__name__)
 
@@ -26,9 +29,17 @@ LLM_TOKENS = Counter("travel_llm_tokens", "Tokens read and written by the AI mod
 
 BAD_JSON = Counter("travel_llm_bad_json", "Answers of the AI model that could not be read")
 DROPPED = Counter("travel_ai_values_dropped", "Values the AI reported that the traveler never said", ["field"])
+MESSAGES_WITH_DROPPED = Counter(
+    "travel_ai_messages_with_dropped_values", "Messages with at least one value that the traveler never said"
+)
 
 HOTEL_SEARCHES = Counter("travel_hotel_searches", "Hotel searches", ["result"])
 HOTEL_SECONDS = Histogram("travel_hotel_search_seconds", "How long a hotel search took", buckets=SLOW)
+
+BOOKINGS = Counter("travel_bookings", "Price checks, bookings and cancellations", ["step", "result"])
+PLANS = Counter("travel_plans", "Itineraries", ["result"])
+GEOAPIFY = Counter("travel_geoapify_requests", "Requests to Geoapify, which finds places and routes", ["api", "result"])
+GEOAPIFY_CREDITS = Counter("travel_geoapify_credits", "Geoapify credits used, estimated from its price list")
 
 MEMORY = Counter("travel_memory_events", "What happened with Long-Term Memory", ["event"])
 
@@ -43,6 +54,14 @@ for _task in (*_TASKS.values(), "rank_hotels"):
         LLM_CALLS.labels(_task, _result)
 for _result in ("found", "nothing", "unclear_city", "timeout", "error"):
     HOTEL_SEARCHES.labels(_result)
+for _step in ("quote", "book", "cancel"):
+    for _result in ("ok", "refused", "error", *(["unclear"] if _step == "book" else [])):
+        BOOKINGS.labels(_step, _result)
+for _result in ("ready", "partial", "refused", "error"):
+    PLANS.labels(_result)
+for _api in ("geocode", "places", "routing"):
+    for _result in ("ok", "refused", "limit", "timeout", "error"):
+        GEOAPIFY.labels(_api, _result)
 for _event in ("question", "fact_saved", "made_up_answer", "deleted"):
     MEMORY.labels(_event)
 for _field in ("start_date", "num_days", "party_size", "budget_amount", "guest_nationality", "interest"):
@@ -53,6 +72,30 @@ for _kind in ("read", "written"):
 
 def llm_task(schema: dict) -> str:
     return _TASKS.get(schema.get("title"), "rank_hotels")
+
+
+def counted(counter: Counter, *labels: str, result=lambda answer: "ok"):
+    """Counts how each call of an async function ended.
+
+    "refused" is an answer the traveler can act on, such as an offer that is gone; "error" is our
+    fault or a provider's. `result` names the good endings.
+    """
+
+    def decorate(function):
+        @wraps(function)
+        async def wrapper(*args, **kwargs):
+            try:
+                answer = await function(*args, **kwargs)
+            except Exception as exc:
+                refused = isinstance(exc, ApplicationError) and exc.status_code < 500
+                counter.labels(*labels, "refused" if refused else "error").inc()
+                raise
+            counter.labels(*labels, result(answer)).inc()
+            return answer
+
+        return wrapper
+
+    return decorate
 
 
 class HTTPMetrics:

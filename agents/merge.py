@@ -60,7 +60,7 @@ from agents.grounding import (
     stated_days,
 )
 
-from core.metrics import DROPPED
+from core.metrics import DROPPED, MESSAGES_WITH_DROPPED
 from schemas.country import normalize_country
 from schemas.trip import (
     Extraction,
@@ -876,6 +876,7 @@ def merge(
         )
 
     if result.dropped:
+        MESSAGES_WITH_DROPPED.inc()
         for item in result.dropped:
             DROPPED.labels(item.split("=")[0]).inc()
         # names only: the values are personal

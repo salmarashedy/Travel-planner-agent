@@ -8,6 +8,7 @@ import re
 from collections.abc import Sequence
 from datetime import date, datetime, time, timedelta
 from html import unescape
+from math import ceil
 from time import monotonic
 from typing import Any
 
@@ -17,6 +18,7 @@ from opening_hours import OpeningHours
 from core.cache import TTLCache
 from core.config import Settings
 from core.exceptions import ApplicationError
+from core.metrics import GEOAPIFY, GEOAPIFY_CREDITS, PLANS, counted
 from schemas.plan import (
     ActivityPreferencesPlaceholder,
     AnchorHotel,
@@ -38,6 +40,7 @@ logger = logging.getLogger(__name__)
 GEOCODE_URL = "https://api.geoapify.com/v1/geocode/search"
 PLACES_URL = "https://api.geoapify.com/v2/places"
 ROUTING_URL = "https://api.geoapify.com/v1/routing"
+API_NAMES = {GEOCODE_URL: "geocode", PLACES_URL: "places", ROUTING_URL: "routing"}
 
 RESTAURANT_CATEGORY = "catering.restaurant"
 MALL_CATEGORY = "commercial.shopping_mall"
@@ -264,6 +267,15 @@ def _read_place(props: dict[str, Any], place_type: str, fallback_id: str) -> Pla
     )
 
 
+def credits_used(url: str, params: dict[str, Any], data: dict[str, Any]) -> int:
+    """What an answer costs, by geoapify.com/pricing-details; the answer itself doesn't say."""
+    if url == ROUTING_URL:
+        return params["waypoints"].count("|")  # one for each leg
+    if url == PLACES_URL and params["limit"] > 20:
+        return 1 + ceil(len(data.get("features") or []) / 20)
+    return 1
+
+
 class GeoapifyPlanService:
     """Builds day-by-day plans anchored on hotel coordinates, with walking & driving
     travel times between every consecutive stop and back to the hotel.
@@ -308,44 +320,58 @@ class GeoapifyPlanService:
         if cached is not None:
             return cached
 
-        query = {**params, "apiKey": self._api_key()}
-        for attempt in range(MAX_ATTEMPTS):
-            last = attempt == MAX_ATTEMPTS - 1
-            try:
-                response = await self._get(url, query, timeout or self.timeout)
-            except httpx.TimeoutException as exc:
-                raise PlanServiceError("Geoapify took too long to answer.") from exc
-            except httpx.HTTPError as exc:
-                if last:
-                    # the error text can hold the URL, and with it the key
-                    raise PlanServiceError(
-                        f"Could not reach Geoapify ({type(exc).__name__})."
-                    ) from exc
-            else:
-                if response.status_code not in RETRY_STATUSES or last:
-                    break
-            await asyncio.sleep(RETRY_DELAY * 2**attempt * random.uniform(0.5, 1.5))
-
-        if response.status_code == 401:
-            raise PlanServiceError("Geoapify rejected GEOAPIFY_API_KEY (HTTP 401).")
-        if response.status_code == 429:
-            raise PlanServiceError("The Geoapify request limit was reached (HTTP 429).")
-        if response.status_code == 400:
-            raise RequestRefused(f"Geoapify returned HTTP 400 on {url}.")
-        if response.status_code >= 400:
-            raise PlanServiceError(
-                f"Geoapify returned HTTP {response.status_code} on {url}."
-            )
-
-        try:
-            data = response.json()
-        except ValueError as exc:
-            raise PlanServiceError("Geoapify returned unreadable JSON.") from exc
-        if not isinstance(data, dict):
-            raise PlanServiceError("Geoapify returned an unexpected JSON payload.")
+        data = await self._fetch(url, params, timeout or self.timeout)
         if keep:
             self._cache.set(cache_key, data)
         return data
+
+    async def _fetch(self, url: str, params: dict[str, Any], timeout: float) -> dict[str, Any]:
+        """Ask Geoapify, and count how it went."""
+        result = "error"
+        try:
+            query = {**params, "apiKey": self._api_key()}
+            for attempt in range(MAX_ATTEMPTS):
+                last = attempt == MAX_ATTEMPTS - 1
+                try:
+                    response = await self._get(url, query, timeout)
+                except httpx.TimeoutException as exc:
+                    result = "timeout"
+                    raise PlanServiceError("Geoapify took too long to answer.") from exc
+                except httpx.HTTPError as exc:
+                    if last:
+                        # the error text can hold the URL, and with it the key
+                        raise PlanServiceError(
+                            f"Could not reach Geoapify ({type(exc).__name__})."
+                        ) from exc
+                else:
+                    if response.status_code not in RETRY_STATUSES or last:
+                        break
+                await asyncio.sleep(RETRY_DELAY * 2**attempt * random.uniform(0.5, 1.5))
+
+            if response.status_code == 401:
+                raise PlanServiceError("Geoapify rejected GEOAPIFY_API_KEY (HTTP 401).")
+            if response.status_code == 429:
+                result = "limit"
+                raise PlanServiceError("The Geoapify request limit was reached (HTTP 429).")
+            if response.status_code == 400:
+                result = "refused"
+                raise RequestRefused(f"Geoapify returned HTTP 400 on {url}.")
+            if response.status_code >= 400:
+                raise PlanServiceError(
+                    f"Geoapify returned HTTP {response.status_code} on {url}."
+                )
+
+            try:
+                data = response.json()
+            except ValueError as exc:
+                raise PlanServiceError("Geoapify returned unreadable JSON.") from exc
+            if not isinstance(data, dict):
+                raise PlanServiceError("Geoapify returned an unexpected JSON payload.")
+            result = "ok"
+            GEOAPIFY_CREDITS.inc(credits_used(url, params, data))
+            return data
+        finally:
+            GEOAPIFY.labels(API_NAMES[url], result).inc()
 
     async def _geocode_text(self, text: str) -> tuple[float, float] | None:
         data = await self._get_json(
@@ -567,6 +593,7 @@ class GeoapifyPlanService:
                 parsed.append((None, None))
         return parsed
 
+    @counted(PLANS, result=lambda plan: plan.status)
     async def build_plan(
         self,
         *,

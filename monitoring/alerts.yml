@@ -8,7 +8,8 @@ groups:
           summary: The backend is not running, or METRICS_PORT is not set.
 
       - alert: AIFailing
-        expr: sum(increase(travel_llm_calls_total{result!="ok"}[10m])) > 3
+        # increase() estimates, so 3 can come out as 3.05
+        expr: round(sum(increase(travel_llm_calls_total{result!="ok"}[10m]))) > 3
         annotations:
           summary: The AI model failed more than 3 times in 10 minutes. Is Ollama running?
 
@@ -19,6 +20,31 @@ groups:
           summary: Some travelers wait longer than a minute for an answer.
 
       - alert: HotelSearchFailing
-        expr: sum(increase(travel_hotel_searches_total{result=~"error|timeout"}[15m])) > 3
+        expr: round(sum(increase(travel_hotel_searches_total{result=~"error|timeout"}[15m]))) > 3
         annotations:
           summary: More than 3 hotel searches failed in 15 minutes.
+
+      - alert: ChatFailing
+        expr: sum(increase(travel_chat_messages_total{status="error"}[10m])) / sum(increase(travel_chat_messages_total[10m])) > 0.05
+        annotations:
+          summary: More than 5% of the chat messages in 10 minutes got an error as an answer.
+
+      - alert: AIInventingValues
+        expr: sum(increase(travel_ai_messages_with_dropped_values_total[1h])) / sum(increase(travel_chat_messages_total[1h])) > 0.2
+        annotations:
+          summary: The AI made up a value in more than 20% of the messages of the last hour. Python removed them.
+
+      - alert: BookingFailing
+        expr: sum(increase(travel_bookings_total{result="error"}[15m])) > 0
+        annotations:
+          summary: A price check, booking or cancellation failed in the last 15 minutes. Is LiteAPI up, and LITEAPI_KEY a sandbox key?
+
+      - alert: ItineraryFailing
+        expr: round(sum(increase(travel_plans_total{result="error"}[15m]))) > 3
+        annotations:
+          summary: More than 3 itineraries failed in 15 minutes. Is GEOAPIFY_API_KEY set, and Geoapify up?
+
+      - alert: GeoapifyCreditsLow
+        expr: sum(increase(travel_geoapify_credits_total[1d])) > 0.8 * 3000
+        annotations:
+          summary: More than 80% of Geoapify's 3,000 free daily credits were used in the last 24 hours.
